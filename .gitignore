@@ -16,3 +16,8 @@ auth-server/data/
 auth-server/notes.json
 auth-server/preferences.json
 auth-server/messages.json
+auth-server/users.json
+auth-server/sessions.json
+lint-results.json
+__pycache__/
+*.pyc

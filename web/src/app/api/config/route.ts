@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errors';
 import { NextResponse } from 'next/server';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -9,7 +10,7 @@ export async function GET() {
     try {
         const data = await fs.readFile(CONFIG_PATH, 'utf8');
         return NextResponse.json({ success: true, config: JSON.parse(data) });
-    } catch (e: any) {
+    } catch {
         // Fallback default config
         return NextResponse.json({ 
             success: true, 
@@ -28,7 +29,7 @@ export async function POST(req: Request) {
         const body = await req.json();
         await fs.writeFile(CONFIG_PATH, JSON.stringify(body, null, 2), 'utf8');
         return NextResponse.json({ success: true, config: body });
-    } catch (e: any) {
-        return NextResponse.json({ success: false, error: e.message }, { status: 500 });
+    } catch (e: unknown) {
+        return NextResponse.json({ success: false, error: errorMessage(e) }, { status: 500 });
     }
 }

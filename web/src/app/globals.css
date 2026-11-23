@@ -1,18 +1,39 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand-100: #dcfce7;
-  --color-brand-400: #4ade80;
-  --color-brand-500: #22c55e;
-  --color-brand-600: #16a34a;
+  /* Blood red actions, crimson highlights, and pale rose selections. */
+  --color-brand-50: #fff1f3;
+  --color-brand-100: #ffe4e9;
+  --color-brand-200: #fecdd6;
+  --color-brand-300: #fda4b5;
+  --color-brand-400: #c92a42;
+  --color-brand-500: #a8112d;
+  --color-brand-600: #910f27;
+  --color-brand-700: #780c21;
+  --color-brand-800: #610b1c;
+  --color-brand-900: #450817;
+  --color-brand-950: #2a0510;
+
+  /* Warm neutrals replace the former blue-grey surfaces and borders. */
+  --color-neutral-50: #faf8f8;
+  --color-neutral-100: #f4f0f1;
+  --color-neutral-200: #e6dde0;
+  --color-neutral-300: #cfbfc5;
+  --color-neutral-400: #9b7985;
+  --color-neutral-500: #7a626c;
+  --color-neutral-600: #66535a;
+  --color-neutral-700: #503f46;
+  --color-neutral-800: #382a30;
+  --color-neutral-900: #24191e;
+  --color-neutral-950: #170f12;
 }
 
 :root {
-  --background: #020617;
-  --foreground: #F8FAFC;
-  --primary: #0F172A;
-  --secondary: #1E293B;
-  --accent: #22C55E;
+  --background: #170f12;
+  --foreground: #faf8f8;
+  --primary: #24191e;
+  --secondary: #382a30;
+  --accent: #a8112d;
 }
 
 body {
@@ -25,9 +46,46 @@ h1, h2, h3, h4, h5, h6 {
   font-family: 'Fira Code', monospace;
 }
 
-@keyframes shimmer {
-  0% { background-position: 0% center; }
-  100% { background-position: 200% center; }
+input, select, textarea {
+  accent-color: var(--color-brand-500);
+  caret-color: var(--color-brand-500);
+}
+
+::selection {
+  background: var(--color-brand-200);
+  color: var(--color-brand-900);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-brand-400);
+  outline-offset: 3px;
+}
+
+/* Static badges keep an idle screen from continuously using Chrome's compositor. */
+.animate-pulse,
+.animate-bounce {
+  animation: none;
+}
+
+/* Avoid large backdrop surfaces competing with the game for GPU resources. */
+.backdrop-blur-sm,
+.backdrop-blur-md {
+  backdrop-filter: none;
+}
+
+html[data-app-active="false"] *,
+html[data-app-active="false"] *::before,
+html[data-app-active="false"] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ─── Dark Mode Overrides ─── */
@@ -37,32 +95,39 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Backgrounds */
-.dark-mode .bg-slate-100,
-.dark-mode .bg-slate-50 { background-color: #18181b !important; }
+.dark-mode .bg-neutral-100,
+.dark-mode .bg-neutral-50 { background-color: #18181b !important; }
 .dark-mode .bg-white { background-color: #27272a !important; }
-.dark-mode .bg-slate-200 { background-color: #27272a !important; }
-.dark-mode .bg-slate-50\/80,
-.dark-mode .bg-slate-100\/50 { background-color: rgba(24,24,27,0.8) !important; }
-.dark-mode .bg-slate-50\/60 { background-color: rgba(24,24,27,0.6) !important; }
-.dark-mode .bg-slate-200\/80 { background-color: rgba(39,39,42,0.8) !important; }
-.dark-mode .bg-slate-200\/50 { background-color: rgba(39,39,42,0.5) !important; }
-.dark-mode .bg-slate-100\/50 { background-color: rgba(24,24,27,0.5) !important; }
-.dark-mode .bg-sky-500\/5 { background-color: rgba(14,165,233,0.1) !important; }
-.dark-mode .bg-sky-500\/20 { background-color: rgba(14,165,233,0.15) !important; }
+.dark-mode .bg-neutral-200 { background-color: #27272a !important; }
+.dark-mode .bg-neutral-50\/80,
+.dark-mode .bg-neutral-100\/50 { background-color: rgba(24,24,27,0.8) !important; }
+.dark-mode .bg-neutral-50\/60 { background-color: rgba(24,24,27,0.6) !important; }
+.dark-mode .bg-neutral-200\/80 { background-color: rgba(39,39,42,0.8) !important; }
+.dark-mode .bg-neutral-200\/50 { background-color: rgba(39,39,42,0.5) !important; }
+.dark-mode .bg-neutral-100\/50 { background-color: rgba(24,24,27,0.5) !important; }
+.dark-mode .bg-brand-500\/5 { background-color: rgba(201,42,66,0.12) !important; }
+.dark-mode .bg-brand-500\/20 { background-color: rgba(201,42,66,0.2) !important; }
+.dark-mode .bg-brand-50,
+.dark-mode .bg-brand-100 { background-color: #35131d !important; }
+.dark-mode .text-brand-400 { color: #ff8196 !important; }
+.dark-mode .text-brand-500,
+.dark-mode .text-brand-600,
+.dark-mode .text-brand-700,
+.dark-mode .text-brand-800 { color: #ffa4b5 !important; }
 
 /* Text */
-.dark-mode .text-slate-900 { color: #fafafa !important; }
-.dark-mode .text-slate-800 { color: #e4e4e7 !important; }
-.dark-mode .text-slate-700 { color: #d4d4d8 !important; }
-.dark-mode .text-slate-600 { color: #a1a1aa !important; }
-.dark-mode .text-slate-500 { color: #71717a !important; }
-.dark-mode .text-slate-400 { color: #52525b !important; }
+.dark-mode .text-neutral-900 { color: #fafafa !important; }
+.dark-mode .text-neutral-800 { color: #e4e4e7 !important; }
+.dark-mode .text-neutral-700 { color: #d4d4d8 !important; }
+.dark-mode .text-neutral-600 { color: #a1a1aa !important; }
+.dark-mode .text-neutral-500 { color: #aaa0a3 !important; }
+.dark-mode .text-neutral-400 { color: #aaa0a3 !important; }
 
 /* Borders */
-.dark-mode .border-slate-400 { border-color: #3f3f46 !important; }
-.dark-mode .border-slate-300 { border-color: #3f3f46 !important; }
-.dark-mode .border-slate-300\/80 { border-color: rgba(63,63,70,0.8) !important; }
-.dark-mode .border-slate-200 { border-color: #27272a !important; }
+.dark-mode .border-neutral-400 { border-color: #3f3f46 !important; }
+.dark-mode .border-neutral-300 { border-color: #3f3f46 !important; }
+.dark-mode .border-neutral-300\/80 { border-color: rgba(63,63,70,0.8) !important; }
+.dark-mode .border-neutral-200 { border-color: #27272a !important; }
 
 /* Inputs & selects */
 .dark-mode input,
@@ -74,20 +139,27 @@ h1, h2, h3, h4, h5, h6 {
 }
 .dark-mode input::placeholder,
 .dark-mode textarea::placeholder {
-  color: #52525b !important;
+  color: #aaa0a3 !important;
 }
+
+.dark-mode input:focus,
+.dark-mode select:focus,
+.dark-mode textarea:focus { border-color: #ff8196 !important; }
+.dark-mode input,
+.dark-mode select,
+.dark-mode textarea { caret-color: #ff8196; }
 
 /* Dropdown/autocomplete */
 .dark-mode ul.absolute { background-color: #27272a !important; border-color: #3f3f46 !important; }
 .dark-mode ul.absolute li { color: #e4e4e7 !important; }
-.dark-mode ul.absolute li:hover { background-color: rgba(56,189,248,0.15) !important; }
+.dark-mode ul.absolute li:hover { background-color: rgba(201,42,66,0.2) !important; }
 
 /* Hover overrides */
-.dark-mode .hover\:bg-slate-200:hover { background-color: #3f3f46 !important; }
-.dark-mode .hover\:bg-slate-300:hover { background-color: #52525b !important; }
+.dark-mode .hover\:bg-neutral-200:hover { background-color: #3f3f46 !important; }
+.dark-mode .hover\:bg-neutral-300:hover { background-color: #52525b !important; }
 .dark-mode .hover\:bg-white:hover { background-color: #3f3f46 !important; }
-.dark-mode .hover\:text-slate-700:hover { color: #d4d4d8 !important; }
-.dark-mode .hover\:text-slate-900:hover { color: #fafafa !important; }
+.dark-mode .hover\:text-neutral-700:hover { color: #d4d4d8 !important; }
+.dark-mode .hover\:text-neutral-900:hover { color: #fafafa !important; }
 
 /* Shadow softening */
 .dark-mode .shadow-2xl { box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5) !important; }

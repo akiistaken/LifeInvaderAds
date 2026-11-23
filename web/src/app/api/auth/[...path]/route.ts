@@ -1,10 +1,19 @@
 import { NextResponse } from 'next/server';
 
-const AUTH_SERVER = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:4032';
+export const dynamic = 'force-dynamic';
+
+function getAuthServerUrl() {
+    return (
+        process.env.AUTH_SERVER_URL ||
+        process.env.NEXT_PUBLIC_API_URL ||
+        'http://127.0.0.1:4032'
+    ).replace(/\/+$/, '');
+}
 
 export async function POST(req: Request, { params }: { params: Promise<{ path: string[] }> }) {
     const { path } = await params;
     const endpoint = '/' + path.join('/');
+    const authServer = getAuthServerUrl();
 
     try {
         const body = await req.text();
@@ -17,10 +26,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ path: s
         const clientIP = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || '0.0.0.0';
         headers['X-Forwarded-For'] = clientIP;
 
-        const res = await fetch(`${AUTH_SERVER}${endpoint}`, {
+        const res = await fetch(`${authServer}${endpoint}`, {
             method: 'POST',
             headers,
             body: body || undefined,
+            cache: 'no-store',
         });
 
         const data = await res.text();
@@ -28,7 +38,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ path: s
             status: res.status,
             headers: { 'Content-Type': 'application/json' },
         });
-    } catch (e: any) {
+    } catch {
         return NextResponse.json(
             { error: 'Auth server is unreachable. Please try again later.' },
             { status: 503 }
@@ -39,6 +49,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ path: s
 export async function GET(req: Request, { params }: { params: Promise<{ path: string[] }> }) {
     const { path } = await params;
     const endpoint = '/' + path.join('/');
+    const authServer = getAuthServerUrl();
 
     try {
         const headers: Record<string, string> = {};
@@ -47,14 +58,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ path: st
 
         const url = new URL(req.url);
         const qs = url.search || '';
-        const res = await fetch(`${AUTH_SERVER}${endpoint}${qs}`, { headers });
+        const res = await fetch(`${authServer}${endpoint}${qs}`, {
+            headers,
+            cache: 'no-store',
+        });
 
         const data = await res.text();
         return new NextResponse(data, {
             status: res.status,
             headers: { 'Content-Type': 'application/json' },
         });
-    } catch (e: any) {
+    } catch {
         return NextResponse.json(
             { error: 'Auth server is unreachable. Please try again later.' },
             { status: 503 }

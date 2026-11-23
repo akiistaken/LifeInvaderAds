@@ -2,6 +2,43 @@
 
 A full-stack web application designed to streamline the creation, management, and formatting of manual advertisements for the LifeInvader platform.
 
+## Run locally
+
+Use Node.js 24.14 or newer. From the project root:
+
+```sh
+npm ci
+npm ci --prefix auth-server
+npm run dev
+```
+
+Open http://localhost:3000. The authentication server runs on port 4032. On
+first startup it copies the bundled item, template, policy, and configuration
+files into `auth-server/data`, so a remote data sync is not needed to get started.
+Existing data files are preserved on subsequent starts.
+
+On Windows, double-click **start-app.bat** to install missing dependencies,
+prepare a production build, start both servers, and open the app. Keep its
+console window open; press Ctrl+C to stop both servers. The first launch builds
+the app; later launches reuse the build until source files or build configuration
+change. Close any existing development server before using the launcher.
+
+For use alongside a game, use this launcher instead of `npm run dev`. The app
+pauses chat, sync-status checks, and UI timers when its tab is hidden or Chrome
+loses focus, then refreshes when you return. A session check runs every five
+minutes in the background to keep the login active. Idle badges and category
+warnings are static, and large background blurs are disabled to reduce GPU work.
+
+The Cars section accepts both old and new vehicle names. Ads use the updated
+name from the spreadsheet's `Car Name Changed` tab, including the vehicle in
+the Trading For field. Data syncs refresh these mappings; the bundled
+`car_name_changes.json` also supports an existing cache without the mapping.
+
+To verify the frontend, run `npm run lint --workspace web` and `npm run build`.
+Run `npm test` to verify car name mappings and clothing imports, including sets.
+Discord notifications are optional: set the `DISCORD_WEBHOOK` environment variable
+for the authentication server to enable them.
+
 ## 🚀 Features
 
 ### Core Application

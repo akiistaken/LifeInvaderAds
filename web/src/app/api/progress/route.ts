@@ -4,7 +4,7 @@ import path from 'path';
 
 export async function GET() {
     try {
-        const rootPath = path.join(process.cwd(), '..', '..', '..', 'sync_progress.txt');
+        const rootPath = path.join(process.cwd(), '..', 'sync_progress.txt');
         let prog = "Starting...";
         if (fs.existsSync(rootPath)) {
             prog = fs.readFileSync(rootPath, 'utf8');
@@ -16,7 +16,7 @@ export async function GET() {
             }
         }
         return NextResponse.json({ progress: prog });
-    } catch(e) {
+    } catch {
         return NextResponse.json({ progress: "Syncing..." });
     }
 }

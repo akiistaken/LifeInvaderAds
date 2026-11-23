@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { extractClothing } = require('./clothing_data');
 const https = require('https');
 const xlsx = require('xlsx');
 
@@ -200,26 +201,6 @@ async function main() {
         return [...new Set(opts)];
     };
 
-    const extractClothing = () => {
-        let opts = [];
-        const matrix = itemsData['CLOTHING LIST'];
-        if (Array.isArray(matrix)) {
-            matrix.forEach((row, idx) => {
-                if (idx === 0) return;
-                if (Array.isArray(row)) {
-                    for (let i = 0; i < row.length; i++) {
-                        const cell = row[i];
-                        if (cell && cell !== "----" && typeof cell === 'string') {
-                            opts.push(cell.trim());
-                        }
-                    }
-                }
-            });
-        }
-        return [...new Set(opts)];
-    };
-
-
     // Extract state values (price beside each car/vehicle name)
     const extractStateValues = (keys) => {
         const map = {};
@@ -243,15 +224,19 @@ async function main() {
         return map;
     };
 
-    const cars = extractFlat(['CARS', 'BOATSPLANESHELICOPTERS', 'MOTORCYCLES'], true, false);
+    const { extractCarNameChanges, resolveCarName } = require('./car_names');
+    const carNameChanges = extractCarNameChanges(itemsData);
+    const cars = [...new Set(extractFlat(['CARS', 'BOATSPLANESHELICOPTERS', 'MOTORCYCLES'], true, false)
+        .map(name => resolveCarName(name, carNameChanges)).concat(Object.values(carNameChanges)))];
     const rawItems = extractFlat(['ITEMS'], true, true); // True flag = iterate every column
     const items = expandBracketedItems(rawItems);
-    const clothing = extractClothing();
+    const clothing = extractClothing(itemsData);
     const carStateValues = extractStateValues(['CARS', 'BOATSPLANESHELICOPTERS', 'MOTORCYCLES']);
 
     const parsed = { 
         cars: cars.sort(), 
         carStateValues,
+        carNameChanges,
         items: items.sort(), 
         clothing: clothing.sort(),
         lastUpdated: new Date().toISOString()

@@ -1,4 +1,6 @@
 const fs = require('fs');
+const { extractCarNameChanges, resolveCarName } = require('./car_names');
+const { extractClothing } = require('./clothing_data');
 
 const rawDataFile = './items.json';
 const outputFile = './web/src/app/parsed_items.json';
@@ -6,6 +8,7 @@ const outputFile = './web/src/app/parsed_items.json';
 try {
   const rawData = JSON.parse(fs.readFileSync(rawDataFile, 'utf8'));
   const parsedData = { cars: [], items: [], clothing: [] };
+  parsedData.carNameChanges = extractCarNameChanges(rawData);
 
   // Parse CARS
   if (rawData.CARS) {
@@ -20,18 +23,7 @@ try {
     });
   }
 
-  // Parse CLOTHING if it exists
-  if (rawData.CLOTHING) {
-     rawData.CLOTHING.forEach((colArray, index) => {
-      if (index === 0) return;
-      for (let i = 0; i < colArray.length; i += 2) {
-        const item = colArray[i];
-        if (item && item !== "----" && typeof item === 'string') {
-          parsedData.clothing.push(item);
-        }
-      }
-    });
-  }
+  parsedData.clothing = extractClothing(rawData);
 
   // Parse ITEMS if it exists
   if (rawData.ITEMS) {
@@ -47,7 +39,8 @@ try {
   }
 
   // De-duplicate and sort
-  parsedData.cars = [...new Set(parsedData.cars)].sort();
+  parsedData.cars = [...new Set(parsedData.cars.map(name => resolveCarName(name, parsedData.carNameChanges))
+    .concat(Object.values(parsedData.carNameChanges)))].sort();
   parsedData.clothing = [...new Set(parsedData.clothing)].sort();
   parsedData.items = [...new Set(parsedData.items)].sort();
 

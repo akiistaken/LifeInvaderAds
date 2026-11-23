@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errors';
 import { NextResponse } from 'next/server';
 import { exec } from 'child_process';
 import { promisify } from 'util';
@@ -13,13 +14,13 @@ export async function POST() {
             }, { status: 403 });
         }
 
-        const { stdout, stderr } = await execAsync('npm run refresh --prefix ../');
+        const { stdout } = await execAsync('npm run refresh --prefix ../');
         return NextResponse.json({ 
             success: true, 
             logs: stdout,
             message: 'Data synced successfully. Please restart your Next.js dev server to see the changes.'
         });
-    } catch (e: any) {
-        return NextResponse.json({ success: false, error: e.message }, { status: 500 });
+    } catch (e: unknown) {
+        return NextResponse.json({ success: false, error: errorMessage(e) }, { status: 500 });
     }
 }

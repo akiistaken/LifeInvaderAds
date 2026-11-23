@@ -1,5 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { PDFDocument, StandardFonts, rgb, PDFPage, PDFFont, degrees } from 'pdf-lib';
+import fs from 'fs';
+import path from 'path';
+import { errorMessage } from '@/lib/errors';
+
+type DocumentData = {
+    customerName?: string;
+    employeeName?: string;
+    invoiceNumber?: string;
+    cart?: { name: string; price: string | number; qty?: number }[];
+    subtotal?: number;
+    tax?: number;
+    total?: number;
+    date?: string;
+};
 
 // A4 in points
 const PW = 595.28;
@@ -29,12 +43,11 @@ function formatPrice(n: number): string {
     return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 }
 
-async function generateInvoice(data: any): Promise<Uint8Array> {
+async function generateInvoice(data: DocumentData): Promise<Uint8Array> {
     const doc = await PDFDocument.create();
     const page = doc.addPage([PW, PH]);
     const hb = await doc.embedFont(StandardFonts.HelveticaBold);
     const h = await doc.embedFont(StandardFonts.Helvetica);
-    const hi = await doc.embedFont(StandardFonts.HelveticaOblique);
 
     // Explicit white background
     page.drawRectangle({ x: 0, y: 0, width: PW, height: PH, color: rgb(1, 1, 1) });
@@ -52,8 +65,6 @@ async function generateInvoice(data: any): Promise<Uint8Array> {
 
     // Logo embedding
     try {
-        const fs = require('fs');
-        const path = require('path');
         const logoPath = path.join(process.cwd(), 'public', 'logo.png');
         if (fs.existsSync(logoPath)) {
             const logoBytes = fs.readFileSync(logoPath);
@@ -117,7 +128,7 @@ async function generateInvoice(data: any): Promise<Uint8Array> {
     y -= 17;
 
     // Table rows
-    (cart || []).forEach((s: any) => {
+    (cart || []).forEach(s => {
         const up = parseInt(String(s.price).replace(/[^0-9]/g, '') || '0') || 0;
         const lt = up * (s.qty || 1);
         page.drawText(s.name || '', { x: col.desc, y, size: 10, font: h });
@@ -196,7 +207,7 @@ async function generateInvoice(data: any): Promise<Uint8Array> {
     return await doc.save();
 }
 
-async function generateContract(data: any): Promise<Uint8Array> {
+async function generateContract(data: DocumentData): Promise<Uint8Array> {
     const doc = await PDFDocument.create();
     const hb = await doc.embedFont(StandardFonts.HelveticaBold);
     const h = await doc.embedFont(StandardFonts.Helvetica);
@@ -281,7 +292,7 @@ async function generateContract(data: any): Promise<Uint8Array> {
     // SERVICES PROVIDED
     writeWrapped('SERVICES PROVIDED', ml, cw, 10, hb, 6);
     writeWrapped('1.  The Client hereby agrees to engage the Contractor to provide the Client with the following services (the \u201CServices\u201D):', ml + 23, cw - 23, 9, h, 6);
-    (cart || []).forEach((s: any) => { writeWrapped('\u2022  ' + (s.name || ''), ml + 57, cw - 57, 9, h, 3); });
+    (cart || []).forEach(s => { writeWrapped('\u2022  ' + (s.name || ''), ml + 57, cw - 57, 9, h, 3); });
     y -= 6;
     writeWrapped('2.  The services will also include any other tasks which the Parties may agree on. The Contractor hereby agrees to provide such Services to the Client.', ml + 23, cw - 23, 9, h, 11);
 
@@ -373,13 +384,13 @@ export async function POST(req: NextRequest) {
         }
 
         console.log(`[PDF] Sending ${filename} (${pdfBytes.length} bytes)`);
-        return new Response(Buffer.from(pdfBytes) as any, {
+        return new Response(new Uint8Array(pdfBytes).buffer, {
             headers: {
                 'Content-Type': 'application/pdf',
                 'Content-Disposition': `attachment; filename="${filename}"`,
             },
         });
-    } catch (e: any) {
-        return NextResponse.json({ error: e.message }, { status: 500 });
+    } catch (e: unknown) {
+        return NextResponse.json({ error: errorMessage(e) }, { status: 500 });
     }
 }

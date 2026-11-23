@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lifeinvader-v2';
+const CACHE_NAME = 'lifeinvader-v4';
 const OFFLINE_URL = '/offline.html';
 
 const PRECACHE_URLS = [
@@ -36,6 +36,12 @@ self.addEventListener('fetch', (event) => {
 
   // Skip non-GET and chrome-extension requests
   if (request.method !== 'GET' || request.url.startsWith('chrome-extension')) return;
+
+  // Live status/chat/session responses have no offline value. Do not clone and
+  // write them to disk on every poll; the app caches its own data and notes.
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') ||
+      url.pathname.startsWith('/_next/webpack-hmr')) return;
 
   // Navigation requests (HTML pages)
   if (request.mode === 'navigate') {
@@ -88,21 +94,5 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // API/data requests: network-first with cache fallback
-  event.respondWith(
-    fetch(request)
-      .then((response) => {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-        return response;
-      })
-      .catch(() => {
-        return caches.match(request).then((cached) => {
-          return cached || new Response(JSON.stringify({ error: 'offline' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        });
-      })
-  );
+  // Other requests use the browser's normal HTTP cache.
 });

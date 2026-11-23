@@ -1,6 +1,29 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, useEffectEvent, createRef, memo } from 'react';
+import Image from 'next/image';
+import { errorMessage } from '@/lib/errors';
+import { useBrowserPolling } from '@/lib/use-browser-polling';
+import { retainUnchangedRecords } from '@/lib/browser-polling';
+import bundledCarNameChanges from '../../../car_name_changes.json';
+import { normalizeCarName, resolveCarName } from '../../../car_names';
+
+const NO_CAR_NAME_CHANGES: Record<string, string> = {};
+
+type AdItem = {
+    type: string; name: string; qty: string; color: string; gender: string;
+    lum: boolean; brand: string; oftype: string; price: string;
+    addS: boolean; addA: boolean; addEach: boolean; noMerge: boolean;
+    userOffS?: boolean; userOffEach?: boolean;
+    autoS?: boolean; autoEach?: boolean; autoSFlag?: boolean;
+};
+type Template = ReturnType<typeof extractAllTemplates>[number];
+type ManagerService = { name: string; price: string };
+type ManagerData = Record<string, ManagerService[]> | ManagerService[];
+type ParsedData = { cars?: string[]; items?: string[]; clothing?: string[]; carStateValues?: Record<string, string>; carNameChanges?: Record<string, string> };
+type ActiveSession = { name: string; role: string; ip: string; created: number };
+type ChatMessage = { from: string; to: string; text: string; ts: number; read: boolean };
+type ChatUser = { name: string; unread: number; lastMessage: string; lastTs: number; isNew?: boolean };
 // Data fetching will be handled dynamically from the server
 // import parsedItems from '../../../parsed_items.json';
 // import templatesRaw from '../../../templates.json';
@@ -28,13 +51,13 @@ function parseExpiration(dateStr: string) {
 }
 
 function extractAllTemplates(templateData: Record<string, unknown>) {
-    let arr: { key: string; name: string; content: string; type: string; adCategory: string; expires: number | null; expireStr: string }[] = [];
+    const arr: { key: string; name: string; content: string; type: string; adCategory: string; expires: number | null; expireStr: string }[] = [];
     Object.keys(templateData).forEach(key => {
         let adCategory = key; // Use actual sheet name as category
         if (key.toLowerCase().includes('family') || key.toLowerCase().includes('families')) adCategory = 'Others';
         else if (key.toLowerCase().includes('office')) adCategory = 'Work';
 
-        const matrix = templateData[key] as any;
+        const matrix = templateData[key];
         if (Array.isArray(matrix)) {
             matrix.forEach(row => {
                 if (Array.isArray(row) && row.length >= 2 && typeof row[0] === 'string' && typeof row[1] === 'string' && row[0].trim() !== '') {
@@ -75,13 +98,13 @@ function extractAllTemplates(templateData: Record<string, unknown>) {
 
 function getDot(str: string) {
     if (!str) return '';
-    let l = str.trim();
+    const l = str.trim();
     if (/[0-9.!?]$/.test(l)) return '';
     return '.';
 }
 
 function formatPrice(val: string, category: string, propType?: string, action: string = 'Selling') {
-    let lower = val.toLowerCase().trim();
+    const lower = val.toLowerCase().trim();
     if (!lower || lower === 'negotiable') return 'Negotiable';
 
     let multiplier = 1;
@@ -100,21 +123,21 @@ function formatPrice(val: string, category: string, propType?: string, action: s
     // Real Estate & Business Negotiable Rules
     if (category === 'House Ads') {
         if (propType === 'house' && num < 1000000 && !action.toLowerCase().includes('rent')) return 'Negotiable';
-        if (propType === 'apartment' && num < 2000000 && !action.toLowerCase().includes('rent')) return 'Negotiable';
+        if (propType === 'apartment' && num < 1000000 && !action.toLowerCase().includes('rent')) return 'Negotiable';
     } else if (category !== 'Business Ads') {
         if (num >= 1000000000) return 'Negotiable';
     }
 
     // Format number
     if (num >= 1000000000 && (category === 'House Ads' || category === 'Business Ads')) {
-        let bValue = num / 1000000000;
+        const bValue = num / 1000000000;
         return '$' + bValue + ' Billion';
     } else if (num >= 1000000 && category !== 'Work Ads') {
-        let mValue = num / 1000000;
+        const mValue = num / 1000000;
         return '$' + mValue + ' Million';
     } else {
         // Thousands separator as period (.)
-        let str = num.toString();
+        const str = num.toString();
         let res = '';
         for (let i = str.length - 1, j = 0; i >= 0; i--, j++) {
             if (j > 0 && j % 3 === 0) res = '.' + res;
@@ -126,7 +149,7 @@ function formatPrice(val: string, category: string, propType?: string, action: s
 
 // Format quantity: expand k/m, add dot-separated thousands
 function formatQty(val: string): string {
-    let lower = val.toLowerCase().trim();
+    const lower = val.toLowerCase().trim();
     if (!lower) return '';
 
     // Handle "a" / "an" literally
@@ -145,7 +168,7 @@ function formatQty(val: string): string {
     const num = Math.round(base * multiplier);
 
     // Format with dot separators
-    let str = num.toString();
+    const str = num.toString();
     let res = '';
     for (let i = str.length - 1, j = 0; i >= 0; i--, j++) {
         if (j > 0 && j % 3 === 0) res = '.' + res;
@@ -163,48 +186,72 @@ function CopyBox({ text, tabName }: { text: string, tabName?: string }) {
     };
     return (
         <div className="mt-6 flex flex-col gap-2">
-            <h3 className="text-xs text-slate-600 uppercase tracking-widest font-bold">Transaction Preview</h3>
+            <h3 className="text-xs text-neutral-600 uppercase tracking-widest font-bold">Transaction Preview</h3>
             <div className="relative group">
                 <textarea
                     readOnly
                     value={text}
-                    className="w-full h-24 p-5 bg-slate-100 border border-slate-400 rounded-xl text-slate-900 font-mono text-sm resize-none focus:outline-none focus:border-sky-500 transition-colors"
+                    className="w-full h-24 p-5 bg-neutral-100 border border-neutral-400 rounded-xl text-neutral-900 font-mono text-sm resize-none focus:outline-none focus:border-brand-500 transition-colors"
                 />
                 <button
                     onClick={handleCopy}
                     disabled={!text}
-                    className="absolute bottom-4 right-4 bg-sky-500 hover:bg-sky-400 text-zinc-900 px-6 py-2 rounded-lg font-bold tracking-wide transition-all shadow-[0_0_15px_rgba(34,197,94,0.3)] disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="absolute bottom-4 right-4 bg-brand-500 hover:bg-brand-400 text-white px-6 py-2 rounded-lg font-bold tracking-wide transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                     {copied ? "Copied!" : "Copy AD"}
                 </button>
-                {tabName && <p className="absolute bottom-[-20px] right-4 font-bold text-[10px] uppercase leading-tight" style={{ background: 'linear-gradient(90deg, #ef4444, #f97316, #ef4444, #f97316)', backgroundSize: '200% auto', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', animation: 'shimmer 1s linear infinite', filter: 'drop-shadow(0 0 6px rgba(239,68,68,0.5))' }}>⚠ Change category to {tabName} before posting.</p>}
+                {tabName && <p className="absolute bottom-[-20px] right-4 font-bold text-[10px] uppercase leading-tight text-orange-700">⚠ Change category to {tabName} before posting.</p>}
             </div>
         </div>
     );
 }
 
-function Autocomplete({ options, value, onChange, placeholder, stateValues }: { options: string[], value: string, onChange: (val: string) => void, placeholder: string, stateValues?: Record<string, string> }) {
-    const [query, setQuery] = useState(value);
+function Autocomplete({ options, value, onChange, placeholder, stateValues, nameChanges = NO_CAR_NAME_CHANGES }: { options: string[], value: string, onChange: (val: string) => void, placeholder: string, stateValues?: Record<string, string>, nameChanges?: Record<string, string> }) {
+    const query = value;
     const [open, setOpen] = useState(false);
 
-    useEffect(() => setQuery(value), [value]);
+
+    // Index names and aliases once, rather than rebuilding them on every keystroke.
+    const searchIndex = useMemo(() => {
+        const names = [...new Set(options.map(name => resolveCarName(name, nameChanges)).concat(Object.values(nameChanges)))];
+        const aliases = new Map<string, string[]>();
+        for (const [oldName, newName] of Object.entries(nameChanges)) {
+            const entries = aliases.get(newName) || [];
+            entries.push(normalizeCarName(oldName));
+            aliases.set(newName, entries);
+        }
+        return names.map(name => ({ name, terms: [normalizeCarName(name), ...(aliases.get(name) || [])] }));
+    }, [options, nameChanges]);
 
     const filtered = useMemo(() => {
-        if (!query) return options.slice(0, 30);
-        return options.filter(o => o.toLowerCase().includes(query.toLowerCase())).slice(0, 30);
-    }, [query, options]);
+        if (!open) return [];
+        const normalizedQuery = normalizeCarName(query);
+        const matches: string[] = [];
+        for (const entry of searchIndex) {
+            if (!normalizedQuery || entry.terms.some(term => term.includes(normalizedQuery))) matches.push(entry.name);
+            if (matches.length === 30) break;
+        }
+        return matches;
+    }, [query, open, searchIndex]);
 
     return (
         <div className="relative">
-            <input type="text" value={query} onChange={e => { setQuery(e.target.value); onChange(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 200)} placeholder={placeholder} className="w-full bg-slate-100 border border-slate-400 rounded-lg p-3 text-slate-900 focus:outline-none focus:border-sky-500" />
+            <input type="text" value={query} onChange={e => { onChange(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 200)} placeholder={placeholder} className="w-full bg-neutral-100 border border-neutral-400 rounded-lg p-3 text-neutral-900 focus:outline-none focus:border-brand-500" />
             {open && filtered.length > 0 && (
-                <ul className="absolute z-10 w-full bg-slate-200 border border-slate-400 rounded-lg mt-1 max-h-60 overflow-y-auto shadow-2xl">
-                    {filtered.map((opt, i) => (
-                        <li key={i} className="p-3 hover:bg-sky-600/20 cursor-pointer text-slate-800 flex items-center justify-between" onMouseDown={(e) => { e.preventDefault(); onChange(opt); setQuery(opt); setOpen(false); }}>
-                            <span>{opt}</span>
+                <ul className="absolute z-10 w-full bg-neutral-200 border border-neutral-400 rounded-lg mt-1 max-h-60 overflow-y-auto shadow-2xl">
+                    {filtered.map((opt, i) => {
+                        const previousName = Object.entries(nameChanges).find(([oldName, newName]) =>
+                            newName === opt && normalizeCarName(oldName).includes(normalizeCarName(query)))?.[0];
+                        return (
+                        <li key={i} className="p-3 hover:bg-brand-600/20 cursor-pointer text-neutral-800 flex items-center justify-between" onMouseDown={(e) => { e.preventDefault(); onChange(opt); setOpen(false); }}>
+                            <span className="flex flex-col">
+                                <span>{opt}</span>
+                                {previousName && <span className="text-xs text-neutral-500">Previously {previousName}</span>}
+                            </span>
                             {stateValues?.[opt] && <span className="text-[10px] font-bold font-mono bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full ml-2 shrink-0">💲 {stateValues[opt]}</span>}
                         </li>
-                    ))}
+                        );
+                    })}
                 </ul>
             )}
         </div>
@@ -212,16 +259,18 @@ function Autocomplete({ options, value, onChange, placeholder, stateValues }: { 
 }
 
 // ------------- CARS -------------
-function CarForm({ options, stateValues }: { options: string[], stateValues: Record<string, string> }) {
+function CarForm({ options, stateValues, nameChanges }: { options: string[], stateValues: Record<string, string>, nameChanges: Record<string, string> }) {
     const [type, setType] = useState('Selling');
     const [name, setName] = useState('');
     const [targetName, setTargetName] = useState('');
     const [config, setConfig] = useState('None');
     const [extras, setExtras] = useState({ vis: false, ins: false, tune: false, turbo: false, drift: false });
     const [price, setPrice] = useState('');
+    const vehicleName = resolveCarName(name, nameChanges);
+    const targetVehicleName = resolveCarName(targetName, nameChanges);
 
     const generatedAd = useMemo(() => {
-        if (!name.trim()) return '';
+        if (!vehicleName) return '';
         const xtras = [];
         if (extras.vis) xtras.push('visual upgrades');
         if (extras.ins) xtras.push('insurance');
@@ -239,8 +288,8 @@ function CarForm({ options, stateValues }: { options: string[], stateValues: Rec
             }
         }
 
-        let configStr = config !== 'None' ? ` in ${config.toLowerCase()} configuration` : '';
-        let finalAction = type;
+        const configStr = config !== 'None' ? ` in ${config.toLowerCase()} configuration` : '';
+        const finalAction = type;
         const formattedPrice = formatPrice(price, 'Car Ads', '');
         let priceStr = '';
 
@@ -252,79 +301,79 @@ function CarForm({ options, stateValues }: { options: string[], stateValues: Rec
             priceStr = `. ${label}: ${formattedPrice}${getDot(formattedPrice)}`;
         }
 
-        const isGeneric = /^(a |an )/i.test(name.trim());
-        const nameStr = isGeneric ? name.trim() : `"${name}"`;
+        const isGeneric = /^(a |an )/i.test(vehicleName);
+        const nameStr = isGeneric ? vehicleName : `"${vehicleName}"`;
 
         if (type === 'Trading for') {
-            const targetStr = targetName.trim() ? ((/^(a |an )/i.test(targetName.trim())) ? ` for ${targetName.trim()}` : ` for "${targetName}"`) : '';
+            const targetStr = targetVehicleName ? ((/^(a |an )/i.test(targetVehicleName)) ? ` for ${targetVehicleName}` : ` for "${targetVehicleName}"`) : '';
             const res = `Trading ${nameStr}${targetStr}${configStr}${extraStr}${priceStr}`;
             return res + (priceStr ? '' : '.');
         }
 
         const res = `${finalAction} ${nameStr}${configStr}${extraStr}${priceStr}`;
         return res + (priceStr ? '' : '.');
-    }, [type, name, targetName, config, extras, price]);
+    }, [type, vehicleName, targetVehicleName, config, extras, price]);
 
     return (
         <div className="flex flex-col gap-5 animate-in fade-in duration-300">
             <div>
-                <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">Action</label>
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 bg-slate-100 p-1 rounded-lg border border-slate-400">
-                    {['Selling', 'Buying', 'Selling or trading', 'Trading', 'Trading for'].map(t => <button key={t} onClick={() => setType(t)} className={`py-1.5 px-1 rounded font-medium text-[10px] sm:text-xs transition-colors ${type === t ? 'bg-sky-500/20 text-sky-400' : 'text-slate-600 hover:bg-slate-200'}`}>{t}</button>)}
+                <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">Action</label>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 bg-neutral-100 p-1 rounded-lg border border-neutral-400">
+                    {['Selling', 'Buying', 'Selling or trading', 'Trading', 'Trading for'].map(t => <button key={t} onClick={() => setType(t)} className={`py-1.5 px-1 rounded font-medium text-[10px] sm:text-xs transition-colors ${type === t ? 'bg-brand-500/20 text-brand-400' : 'text-neutral-600 hover:bg-neutral-200'}`}>{t}</button>)}
                 </div>
             </div>
             <div className={type === 'Trading for' ? "grid grid-cols-1 sm:grid-cols-2 gap-4" : ""}>
                 <div>
-                    <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">{type === 'Trading for' ? 'Your Vehicle' : 'Vehicle Name (Search)'}</label>
-                    <Autocomplete options={options} value={name} onChange={setName} placeholder="e.g. Truffade Chiron" stateValues={stateValues} />
-                    {name.trim() && stateValues[name.trim()] && (
+                    <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">{type === 'Trading for' ? 'Your Vehicle' : 'Vehicle Name (Search)'}</label>
+                    <Autocomplete options={options} value={name} onChange={setName} placeholder="Search old or new car name" stateValues={stateValues} nameChanges={nameChanges} />
+                    {vehicleName && stateValues[vehicleName] && (
                         <div className="flex items-center gap-2 mt-1.5 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
                             <span className="text-emerald-600 text-sm">💲</span>
                             <span className="text-xs font-bold text-emerald-700">State Value</span>
-                            <span className="text-xs font-mono font-bold text-emerald-800 ml-auto">{stateValues[name.trim()]}</span>
+                            <span className="text-xs font-mono font-bold text-emerald-800 ml-auto">{stateValues[vehicleName]}</span>
                         </div>
                     )}
                 </div>
                 {type === 'Trading for' && (
                     <div>
-                        <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">Trading For</label>
-                        <Autocomplete options={options} value={targetName} onChange={setTargetName} placeholder="e.g. Grotti Italia" stateValues={stateValues} />
-                        {targetName.trim() && stateValues[targetName.trim()] && (
+                        <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">Trading For</label>
+                        <Autocomplete options={options} value={targetName} onChange={setTargetName} placeholder="Search old or new car name" stateValues={stateValues} nameChanges={nameChanges} />
+                        {targetVehicleName && stateValues[targetVehicleName] && (
                             <div className="flex items-center gap-2 mt-1.5 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
                                 <span className="text-emerald-600 text-sm">💲</span>
                                 <span className="text-xs font-bold text-emerald-700">State Value</span>
-                                <span className="text-xs font-mono font-bold text-emerald-800 ml-auto">{stateValues[targetName.trim()]}</span>
+                                <span className="text-xs font-mono font-bold text-emerald-800 ml-auto">{stateValues[targetVehicleName]}</span>
                             </div>
                         )}
                     </div>
                 )}
             </div>
             <div>
-                <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">Configuration</label>
+                <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">Configuration</label>
                 <div className="flex gap-4">
                     {['Full', 'Partial', 'None'].map(c => (
                         <label key={c} className="flex items-center gap-2 cursor-pointer">
-                            <input type="radio" checked={config === c} onChange={() => setConfig(c)} className="accent-sky-500 w-4 h-4" />
-                            <span className="text-slate-700">{c}</span>
+                            <input type="radio" checked={config === c} onChange={() => setConfig(c)} className="accent-brand-500 w-4 h-4" />
+                            <span className="text-neutral-700">{c}</span>
                         </label>
                     ))}
                 </div>
             </div>
             <div>
-                <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">Extras Order (Vis -&gt; Ins -&gt; Tune -&gt; Turbo -&gt; Drift)</label>
+                <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">Extras Order (Vis -&gt; Ins -&gt; Tune -&gt; Turbo -&gt; Drift)</label>
                 <div className="grid grid-cols-3 gap-3">
                     {[{ id: 'vis', label: 'Visual Upgrades' }, { id: 'ins', label: 'Insurance' }, { id: 'tune', label: 'Tuning Parts' }, { id: 'turbo', label: 'Turbo Kit' }, { id: 'drift', label: 'Drift Kit' }].map(ext => (
-                        <label key={ext.id} className="flex items-center gap-2 p-2 bg-slate-100 border border-slate-400 rounded-lg cursor-pointer">
-                            <input type="checkbox" checked={extras[ext.id as keyof typeof extras]} onChange={e => setExtras({ ...extras, [ext.id]: e.target.checked })} className="accent-sky-500 w-4 h-4" />
-                            <span className="text-slate-700 text-sm">{ext.label}</span>
+                        <label key={ext.id} className="flex items-center gap-2 p-2 bg-neutral-100 border border-neutral-400 rounded-lg cursor-pointer">
+                            <input type="checkbox" checked={extras[ext.id as keyof typeof extras]} onChange={e => setExtras({ ...extras, [ext.id]: e.target.checked })} className="accent-brand-500 w-4 h-4" />
+                            <span className="text-neutral-700 text-sm">{ext.label}</span>
                         </label>
                     ))}
                 </div>
             </div>
             {type !== 'Trading' && (
                 <div>
-                    <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">{type === 'Buying' ? 'Budget' : 'Price'} (k/m supported)</label>
-                    <input type="text" value={price} onChange={e => setPrice(e.target.value)} placeholder="e.g. 5m or 20k" className="w-full bg-slate-100 border border-slate-400 rounded-lg p-3 text-slate-900 focus:outline-none focus:border-sky-500 font-mono" />
+                    <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">{type === 'Buying' ? 'Budget' : 'Price'} (k/m supported)</label>
+                    <input type="text" value={price} onChange={e => setPrice(e.target.value)} placeholder="e.g. 5m or 20k" className="w-full bg-neutral-100 border border-neutral-400 rounded-lg p-3 text-neutral-900 focus:outline-none focus:border-brand-500 font-mono" />
                 </div>
             )}
             <CopyBox text={generatedAd} tabName="CARS" />
@@ -334,24 +383,24 @@ function CarForm({ options, stateValues }: { options: string[], stateValues: Rec
 
 // ------------- ITEMS -------------
 const tryGroupArr = (arr: string[], addS: boolean = false) => {
-    let tokens = arr[0].split(' ');
-    let commonPrefix = [];
+    const tokens = arr[0].split(' ');
+    const commonPrefix = [];
     for (let i = 0; i < tokens.length; i++) {
-        let word = tokens[i].toLowerCase();
-        let allMatch = arr.every(n => {
-            let toks = n.toLowerCase().split(' ');
+        const word = tokens[i].toLowerCase();
+        const allMatch = arr.every(n => {
+            const toks = n.toLowerCase().split(' ');
             return toks.length > i && toks[i] === word;
         });
         if (allMatch) commonPrefix.push(tokens[i]);
         else break;
     }
 
-    let revTokens = arr[0].split(' ').reverse();
-    let commonSuffix = [];
+    const revTokens = arr[0].split(' ').reverse();
+    const commonSuffix = [];
     for (let i = 0; i < revTokens.length; i++) {
-        let word = revTokens[i].toLowerCase();
-        let allMatch = arr.every(n => {
-            let toks = n.toLowerCase().split(' ').reverse();
+        const word = revTokens[i].toLowerCase();
+        const allMatch = arr.every(n => {
+            const toks = n.toLowerCase().split(' ').reverse();
             return toks.length > i && toks[i] === word;
         });
         if (allMatch) commonSuffix.push(revTokens[i]);
@@ -369,7 +418,7 @@ const tryGroupArr = (arr: string[], addS: boolean = false) => {
     for (const mode of tryOrder) {
         if (mode === 'prefix' && hasPrefix) {
             const pfxStr = commonPrefix.join(' ');
-            let pfxVals = arr.map(n => n.substring(pfxStr.length).trim());
+            const pfxVals = arr.map(n => n.substring(pfxStr.length).trim());
             if (pfxVals.every(x => x.length > 0)) {
                 const last = pfxVals.pop();
                 const pStr = pfxVals.length > 0 ? `${pfxVals.join(', ')} and ${last}` : last;
@@ -381,7 +430,7 @@ const tryGroupArr = (arr: string[], addS: boolean = false) => {
         if (mode === 'suffix' && hasSuffix) {
             const sfxReversed = [...commonSuffix].reverse();
             const sfxStr = sfxReversed.join(' ');
-            let sfxVals = arr.map(n => n.substring(0, n.length - sfxStr.length).trim());
+            const sfxVals = arr.map(n => n.substring(0, n.length - sfxStr.length).trim());
             if (sfxVals.every(x => x.length > 0)) {
                 const last = sfxVals.pop();
                 const sStr = sfxVals.length > 0 ? `${sfxVals.join(', ')} and ${last}` : last;
@@ -397,7 +446,7 @@ const tryGroupArr = (arr: string[], addS: boolean = false) => {
 
 function pluralizeItem(name: string, addS: boolean): string {
     if (!name) return '';
-    let displayName = name.trim();
+    const displayName = name.trim();
 
     // 1. Check for slash suffix notation: e.g. 'stone/s', 'leash/es', 'gift/s for bikers', 'skin/s (V.1-?)'
     const slashSuffixRegex = /(\b\w+)\s*\/\s*(s|es)\b/i;
@@ -504,22 +553,21 @@ function pluralizeItem(name: string, addS: boolean): string {
 }
 
 function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: string[], clothOptions: string[], prefs: { autoEach?: boolean; autoS?: boolean; defaultS?: boolean; darkMode?: boolean; autoBulkSEach?: boolean; sidebarMode?: boolean } }) {
-    const [items, setItems] = useState([{ type: 'item', name: '', qty: '1', color: '', gender: 'None', lum: false, brand: '', oftype: '', price: '', addS: prefs.defaultS || false, addA: false, addEach: false, noMerge: false }]);
+    const [rawItems, setItems] = useState<AdItem[]>([{ type: 'item', name: '', qty: '1', color: '', gender: 'None', lum: false, brand: '', oftype: '', price: '', addS: prefs.defaultS || false, addA: false, addEach: false, noMerge: false }]);
     const [action, setAction] = useState('Selling');
     const [inBulk, setInBulk] = useState(false);
     const [tradeTarget, setTradeTarget] = useState('');
     const [tradePrep, setTradePrep] = useState<'none' | 'for' | 'with'>('none');
 
     // Auto-pluralization logic (mostly for items, but applies to simplified clothing too)
-    useEffect(() => {
-        let changed = false;
-        const nextItems = items.map(i => ({ ...i }));
+    const items = useMemo(() => {
+        const nextItems = rawItems.map(i => ({ ...i }));
         const validItems = nextItems.map((item, origIdx) => ({ ...item, origIdx })).filter(i => i.name.trim() !== '');
 
-        const groups: any[] = [];
+        const groups: (Partial<AdItem> & { items: (AdItem & { origIdx: number })[] })[] = [];
         validItems.forEach(i => {
             // Group by similar metadata
-            let found = groups.find(g => g.type === i.type && g.qty === i.qty && g.color === i.color && g.price === i.price && g.addA === i.addA && g.gender === i.gender && g.brand === i.brand && g.lum === i.lum && g.oftype === i.oftype && !i.noMerge);
+            const found = groups.find(g => g.type === i.type && g.qty === i.qty && g.color === i.color && g.price === i.price && g.addA === i.addA && g.gender === i.gender && g.brand === i.brand && g.lum === i.lum && g.oftype === i.oftype && !i.noMerge);
             if (found) found.items.push(i);
             else groups.push({ type: i.type, qty: i.qty, color: i.color, price: i.price, addA: i.addA, gender: i.gender, brand: i.brand, lum: i.lum, oftype: i.oftype, items: [i] });
         });
@@ -527,27 +575,25 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
         const mergedIndices = new Set<number>();
         groups.forEach(g => {
             const arr = g.items;
-            const names = arr.map((x: any) => x.name.trim());
+            const names = arr.map(x => x.name.trim());
             if (arr.length >= 2) {
                 if (tryGroupArr(names)) {
-                    arr.forEach((x: any) => mergedIndices.add(x.origIdx));
+                    arr.forEach(x => mergedIndices.add(x.origIdx));
                 }
             }
         });
 
         nextItems.forEach((item, idx) => {
             if (mergedIndices.has(idx)) {
-                if (!item.addS && !(item as any).userOffS) {
+                if (!item.addS && !item.userOffS) {
                     item.addS = true;
                     item.addA = false;
-                    (item as any).autoS = true;
-                    changed = true;
+                    item.autoS = true;
                 }
             } else {
-                if ((item as any).autoS && item.addS) {
+                if (item.autoS && item.addS) {
                     item.addS = false;
-                    (item as any).autoS = false;
-                    changed = true;
+                    item.autoS = false;
                 }
             }
 
@@ -555,16 +601,14 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
             if (prefs.autoEach !== false) {
                 const qtyNum = parseInt(item.qty) || 0;
                 if (item.type === 'item' && qtyNum > 1) {
-                    if (!item.addEach && !(item as any).userOffEach) {
+                    if (!item.addEach && !item.userOffEach) {
                         item.addEach = true;
-                        (item as any).autoEach = true;
-                        changed = true;
+                        item.autoEach = true;
                     }
                 } else if (item.type === 'item' && qtyNum <= 1) {
-                    if ((item as any).autoEach && item.addEach) {
+                    if (item.autoEach && item.addEach) {
                         item.addEach = false;
-                        (item as any).autoEach = false;
-                        changed = true;
+                        item.autoEach = false;
                     }
                 }
             }
@@ -573,31 +617,29 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
             if (prefs.autoS) {
                 const qtyNumS = parseInt(item.qty) || 0;
                 if (qtyNumS > 1) {
-                    if (!item.addS && !(item as any).userOffS) {
+                    if (!item.addS && !item.userOffS) {
                         item.addS = true;
-                        (item as any).autoSFlag = true;
-                        changed = true;
+                        item.autoSFlag = true;
                     }
                 } else if (qtyNumS <= 1) {
-                    if ((item as any).autoSFlag && item.addS) {
+                    if (item.autoSFlag && item.addS) {
                         item.addS = false;
-                        (item as any).autoSFlag = false;
-                        changed = true;
+                        item.autoSFlag = false;
                     }
                 }
             }
         });
 
-        if (changed) setItems(nextItems);
-    }, [items]);
+        return nextItems;
+    }, [rawItems, prefs.autoEach, prefs.autoS]);
 
     const generatedAd = useMemo(() => {
         const validItems = items.filter(i => i.name.trim() !== '');
         if (validItems.length === 0) return '';
 
-        const groups: any[] = [];
+        const groups: (AdItem & { names: string[] })[] = [];
         validItems.forEach(i => {
-            let found = groups.find(g => g.type === i.type && g.qty === i.qty && g.color === i.color && g.price === i.price && g.addA === i.addA && g.addS === i.addS && g.addEach === i.addEach && g.gender === i.gender && g.lum === i.lum && g.brand === i.brand && g.oftype === i.oftype && !i.noMerge);
+            const found = groups.find(g => g.type === i.type && g.qty === i.qty && g.color === i.color && g.price === i.price && g.addA === i.addA && g.addS === i.addS && g.addEach === i.addEach && g.gender === i.gender && g.lum === i.lum && g.brand === i.brand && g.oftype === i.oftype && !i.noMerge);
             if (found) found.names.push(i.name.trim());
             else groups.push({ ...i, names: [i.name.trim()] });
         });
@@ -612,11 +654,11 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
 
             names.forEach((nameStr: string) => {
                 let q = g.type === 'item' ? formatQty(g.qty) : '';
-                let qLower = q.toLowerCase();
+                const qLower = q.toLowerCase();
 
-                let displayName = groupedName ? nameStr : pluralizeItem(nameStr, g.addS);
+                const displayName = groupedName ? nameStr : pluralizeItem(nameStr, g.addS);
 
-                let parts = [];
+                const parts = [];
                 if (g.color?.trim()) parts.push(g.color.trim());
                 if (g.type === 'clothing' && g.lum) parts.push('luminous');
                 if (g.type === 'clothing' && g.brand?.trim()) parts.push(g.brand.trim());
@@ -630,7 +672,7 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
                     parts.push(g.gender === 'Male' ? 'for men' : 'for women');
                 }
 
-                let fullTitle = parts.join(' ');
+                const fullTitle = parts.join(' ');
 
                 if ((g.addA && (q === '1' || !q)) || qLower === 'a' || qLower === 'an') {
                     const firstChar = fullTitle.charAt(0).toLowerCase();
@@ -639,7 +681,7 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
                     q = '';
                 }
 
-                let prefix = q ? `${q} ` : '';
+                const prefix = q ? `${q} ` : '';
                 finalItemStrings.push(`${prefix}${fullTitle}`);
             });
         });
@@ -700,9 +742,9 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
 
     return (
         <div className="flex flex-col gap-3 animate-in fade-in duration-300 relative">
-            <div className="flex gap-1 bg-slate-100 p-1 rounded-md border border-slate-400">
-                {['Selling', 'Buying', 'Selling or trading', 'Trading'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded text-xs font-medium transition-colors ${action === t ? 'bg-slate-300 text-slate-900' : 'text-slate-600 hover:bg-slate-200 hover:text-slate-700'}`}>{t}</button>)}
-                <label className={`flex items-center justify-center px-4 rounded text-xs font-bold font-mono tracking-widest cursor-pointer transition-all ${inBulk ? 'bg-amber-500 text-white shadow-md' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}`}>
+            <div className="flex gap-1 bg-neutral-100 p-1 rounded-md border border-neutral-400">
+                {['Selling', 'Buying', 'Selling or trading', 'Trading'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded text-xs font-medium transition-colors ${action === t ? 'bg-neutral-300 text-neutral-900' : 'text-neutral-600 hover:bg-neutral-200 hover:text-neutral-700'}`}>{t}</button>)}
+                <label className={`flex items-center justify-center px-4 rounded text-xs font-bold font-mono tracking-widest cursor-pointer transition-all ${inBulk ? 'bg-amber-500 text-white shadow-md' : 'bg-neutral-200 text-neutral-600 hover:bg-neutral-300'}`}>
                     <input type="checkbox" checked={inBulk} onChange={e => {
                         const bulk = e.target.checked;
                         setInBulk(bulk);
@@ -715,9 +757,9 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
             </div>
             {(action === 'Trading' || action === 'Selling or trading') && (
                 <div className="flex gap-2 items-center">
-                    <div className="flex gap-1 bg-slate-100 p-0.5 rounded-md border border-slate-400">
+                    <div className="flex gap-1 bg-neutral-100 p-0.5 rounded-md border border-neutral-400">
                         {(['none', 'for', 'with'] as const).map(p => (
-                            <button key={p} onClick={() => setTradePrep(p)} className={`px-3 py-1 rounded text-xs font-medium transition-colors ${tradePrep === p ? 'bg-slate-300 text-slate-900' : 'text-slate-600 hover:bg-slate-200'}`}>{p}</button>
+                            <button key={p} onClick={() => setTradePrep(p)} className={`px-3 py-1 rounded text-xs font-medium transition-colors ${tradePrep === p ? 'bg-neutral-300 text-neutral-900' : 'text-neutral-600 hover:bg-neutral-200'}`}>{p}</button>
                         ))}
                     </div>
                     {tradePrep !== 'none' && (
@@ -728,35 +770,35 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
                 </div>
             )}
             <div>
-                <label className="text-[10px] font-bold text-slate-600 uppercase flex justify-between items-center mb-1 tracking-wider">
+                <label className="text-[10px] font-bold text-neutral-600 uppercase flex justify-between items-center mb-1 tracking-wider">
                     <span>Items & Clothing (Max 3)</span>
-                    <button onClick={() => { if (items.length < 3) setItems([...items, { type: 'item', name: '', qty: '1', color: '', gender: 'None', lum: false, brand: '', oftype: '', price: '', addS: prefs.defaultS || false, addA: false, addEach: false, noMerge: false } as any]) }} className="text-slate-600 hover:text-slate-900 transition-colors">+ Add Line</button>
+                    <button onClick={() => { if (items.length < 3) setItems([...items, { type: 'item', name: '', qty: '1', color: '', gender: 'None', lum: false, brand: '', oftype: '', price: '', addS: prefs.defaultS || false, addA: false, addEach: false, noMerge: false }]) }} className="text-neutral-600 hover:text-neutral-900 transition-colors">+ Add Line</button>
                 </label>
                 <div className="flex flex-col gap-2">
                     {items.map((item, idx) => (
-                        <div key={idx} className="flex flex-col gap-2 bg-slate-50 border border-slate-300 p-3 rounded-xl relative group shadow-sm transition-all hover:border-slate-400">
-                            {items.length > 1 && <button onClick={() => setItems(items.filter((_, i) => i !== idx))} className="absolute -top-2 -right-2 w-5 h-5 bg-white shadow-md hover:bg-red-500 hover:text-white text-slate-400 rounded-full flex items-center justify-center text-[10px] transition-colors border border-slate-200 z-10">✕</button>}
+                        <div key={idx} className="flex flex-col gap-2 bg-neutral-50 border border-neutral-300 p-3 rounded-xl relative group shadow-sm transition-all hover:border-neutral-400">
+                            {items.length > 1 && <button onClick={() => setItems(items.filter((_, i) => i !== idx))} className="absolute -top-2 -right-2 w-5 h-5 bg-white shadow-md hover:bg-red-500 hover:text-white text-neutral-400 rounded-full flex items-center justify-center text-[10px] transition-colors border border-neutral-200 z-10">✕</button>}
 
                             {/* Row 1: Type & Shared Fields */}
                             <div className="flex gap-2 items-center">
-                                <button onClick={() => { const ni = [...items]; ni[idx].type = ni[idx].type === 'item' ? 'clothing' : 'item'; setItems(ni); }} className={`px-2 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${item.type === 'clothing' ? 'bg-purple-500 text-white shadow-purple-200 shadow-lg' : 'bg-sky-500 text-white shadow-sky-200 shadow-lg'}`}>
+                                <button onClick={() => { const ni = [...items]; ni[idx].type = ni[idx].type === 'item' ? 'clothing' : 'item'; setItems(ni); }} className={`px-2 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${item.type === 'clothing' ? 'bg-purple-500 text-white shadow-purple-200 shadow-lg' : 'bg-brand-500 text-white shadow-brand-200 shadow-lg'}`}>
                                     {item.type}
                                 </button>
 
                                 {item.type === 'item' ? (
-                                    <input type="text" value={item.qty} onChange={e => { const ni = [...items]; ni[idx].qty = e.target.value; setItems(ni); }} className="w-12 bg-white border border-slate-300 rounded-lg p-1.5 text-slate-800 text-xs text-center outline-none focus:border-sky-500" placeholder="Qty" />
+                                    <input type="text" value={item.qty} onChange={e => { const ni = [...items]; ni[idx].qty = e.target.value; setItems(ni); }} className="w-12 bg-white border border-neutral-300 rounded-lg p-1.5 text-neutral-800 text-xs text-center outline-none focus:border-brand-500" placeholder="Qty" />
                                 ) : (
-                                    <select value={item.gender} onChange={e => { const ni = [...items]; ni[idx].gender = e.target.value; setItems(ni); }} className="w-20 bg-white border border-slate-300 rounded-lg p-1.5 text-slate-800 text-[10px] outline-none focus:border-purple-500">
+                                    <select value={item.gender} onChange={e => { const ni = [...items]; ni[idx].gender = e.target.value; setItems(ni); }} className="w-20 bg-white border border-neutral-300 rounded-lg p-1.5 text-neutral-800 text-[10px] outline-none focus:border-purple-500">
                                         <option value="None">Unisex</option>
-                                        <option value="Male">Men's</option>
-                                        <option value="Female">Women's</option>
+                                        <option value="Male">Men&apos;s</option>
+                                        <option value="Female">Women&apos;s</option>
                                     </select>
                                 )}
 
-                                <input type="text" value={item.color || ''} onChange={e => { const ni = [...items]; ni[idx].color = e.target.value; setItems(ni); }} placeholder="Color" className="w-20 bg-white border border-slate-300 rounded-lg p-1.5 text-slate-800 text-xs outline-none focus:border-sky-500" />
+                                <input type="text" value={item.color || ''} onChange={e => { const ni = [...items]; ni[idx].color = e.target.value; setItems(ni); }} placeholder="Color" className="w-20 bg-white border border-neutral-300 rounded-lg p-1.5 text-neutral-800 text-xs outline-none focus:border-brand-500" />
 
                                 {item.type === 'clothing' && (
-                                    <label className="flex items-center gap-1 bg-white border border-slate-300 px-2 py-1.5 rounded-lg text-[10px] text-slate-600 cursor-pointer hover:bg-slate-50">
+                                    <label className="flex items-center gap-1 bg-white border border-neutral-300 px-2 py-1.5 rounded-lg text-[10px] text-neutral-600 cursor-pointer hover:bg-neutral-50">
                                         <input type="checkbox" checked={item.lum} onChange={e => { const ni = [...items]; ni[idx].lum = e.target.checked; setItems(ni); }} className="accent-purple-500" />
                                         Lum.
                                     </label>
@@ -768,26 +810,26 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
                             </div>
 
                             {/* Row 2: Type-specific Fields & Price */}
-                            <div className="flex gap-2 items-center border-t border-slate-200 pt-2">
+                            <div className="flex gap-2 items-center border-t border-neutral-200 pt-2">
                                 {item.type === 'clothing' && (
                                     <>
-                                        <input type="text" value={item.brand || ''} onChange={e => { const ni = [...items]; ni[idx].brand = e.target.value; setItems(ni); }} placeholder="Brand (e.g. Designer)" className="flex-1 bg-white border border-slate-300 rounded-lg p-1.5 text-xs text-slate-800 outline-none focus:border-purple-500" />
-                                        <input type="text" value={item.oftype || ''} onChange={e => { const ni = [...items]; ni[idx].oftype = e.target.value; setItems(ni); }} placeholder="Type no." className="w-20 bg-white border border-slate-300 rounded-lg p-1.5 text-xs text-slate-800 outline-none focus:border-purple-500" />
+                                        <input type="text" value={item.brand || ''} onChange={e => { const ni = [...items]; ni[idx].brand = e.target.value; setItems(ni); }} placeholder="Brand (e.g. Designer)" className="flex-1 bg-white border border-neutral-300 rounded-lg p-1.5 text-xs text-neutral-800 outline-none focus:border-purple-500" />
+                                        <input type="text" value={item.oftype || ''} onChange={e => { const ni = [...items]; ni[idx].oftype = e.target.value; setItems(ni); }} placeholder="Type no." className="w-20 bg-white border border-neutral-300 rounded-lg p-1.5 text-xs text-neutral-800 outline-none focus:border-purple-500" />
                                     </>
                                 )}
                                 {item.type === 'item' && (
-                                    <input type="text" value={item.oftype || ''} onChange={e => { const ni = [...items]; ni[idx].oftype = e.target.value; setItems(ni); }} placeholder="Type no." className="w-20 bg-white border border-slate-300 rounded-lg p-1.5 text-xs text-slate-800 outline-none focus:border-sky-500" />
+                                    <input type="text" value={item.oftype || ''} onChange={e => { const ni = [...items]; ni[idx].oftype = e.target.value; setItems(ni); }} placeholder="Type no." className="w-20 bg-white border border-neutral-300 rounded-lg p-1.5 text-xs text-neutral-800 outline-none focus:border-brand-500" />
                                 )}
 
-                                {action !== 'Trading' && <input type="text" value={item.price || ''} onChange={e => { const ni = [...items]; ni[idx].price = e.target.value; setItems(ni); }} placeholder={item.type === 'item' ? "Price each" : "Price"} className="w-24 bg-white border border-slate-300 rounded-lg p-1.5 text-slate-800 text-xs font-mono outline-none focus:border-sky-500" />}
+                                {action !== 'Trading' && <input type="text" value={item.price || ''} onChange={e => { const ni = [...items]; ni[idx].price = e.target.value; setItems(ni); }} placeholder={item.type === 'item' ? "Price each" : "Price"} className="w-24 bg-white border border-neutral-300 rounded-lg p-1.5 text-neutral-800 text-xs font-mono outline-none focus:border-brand-500" />}
 
                                 <div className="flex gap-1 ml-auto">
-                                    <button title="Toggle A/An prefix" onClick={() => { const ni = [...items]; ni[idx].addA = !ni[idx].addA; if (ni[idx].addA) ni[idx].addS = false; setItems(ni); }} className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${item.addA ? 'bg-red-500 text-white shadow-red-200' : 'bg-slate-200 text-slate-500 hover:bg-slate-300'}`}>A</button>
-                                    <button title="Toggle Plural (S)" onClick={() => { const ni = [...items]; ni[idx].addS = !ni[idx].addS; (ni[idx] as any).userOffS = !ni[idx].addS; if (ni[idx].addS) ni[idx].addA = false; setItems(ni); }} className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${item.addS ? 'bg-red-500 text-white shadow-red-200' : 'bg-slate-200 text-slate-500 hover:bg-slate-300'}`}>+S</button>
+                                    <button title="Toggle A/An prefix" onClick={() => { const ni = [...items]; ni[idx].addA = !ni[idx].addA; if (ni[idx].addA) ni[idx].addS = false; setItems(ni); }} className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${item.addA ? 'bg-red-500 text-white shadow-red-200' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'}`}>A</button>
+                                    <button title="Toggle Plural (S)" onClick={() => { const ni = [...items]; ni[idx].addS = !ni[idx].addS; ni[idx].userOffS = !ni[idx].addS; if (ni[idx].addS) ni[idx].addA = false; setItems(ni); }} className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${item.addS ? 'bg-red-500 text-white shadow-red-200' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'}`}>+S</button>
                                     {item.type === 'item' && (
-                                        <button title="Toggle Price Each" onClick={() => { const ni = [...items]; ni[idx].addEach = !ni[idx].addEach; (ni[idx] as any).userOffEach = !ni[idx].addEach; setItems(ni); }} className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${item.addEach ? 'bg-amber-500 text-white shadow-amber-200' : 'bg-slate-200 text-slate-500 hover:bg-slate-300'}`}>EACH</button>
+                                        <button title="Toggle Price Each" onClick={() => { const ni = [...items]; ni[idx].addEach = !ni[idx].addEach; ni[idx].userOffEach = !ni[idx].addEach; setItems(ni); }} className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all ${item.addEach ? 'bg-amber-500 text-white shadow-amber-200' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'}`}>EACH</button>
                                     )}
-                                    <button title="Disable merge with other items" onClick={() => { const ni = [...items]; ni[idx].noMerge = !ni[idx].noMerge; setItems(ni); }} className={`px-1.5 py-1 rounded-lg text-[10px] font-bold transition-all ${item.noMerge ? 'bg-rose-500 text-white shadow-rose-200' : 'bg-slate-200 text-slate-500 hover:bg-slate-300'}`}>{item.noMerge ? '⊘' : '⊕'}</button>
+                                    <button title="Disable merge with other items" onClick={() => { const ni = [...items]; ni[idx].noMerge = !ni[idx].noMerge; setItems(ni); }} className={`px-1.5 py-1 rounded-lg text-[10px] font-bold transition-all ${item.noMerge ? 'bg-rose-500 text-white shadow-rose-200' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'}`}>{item.noMerge ? '⊘' : '⊕'}</button>
                                 </div>
                             </div>
                         </div>
@@ -802,6 +844,8 @@ function ItemsClothingForm({ itemOptions, clothOptions, prefs }: { itemOptions: 
 function HouseForm() {
     const [action, setAction] = useState('Selling');
     const [propType, setPropType] = useState('house');
+    const [family, setFamily] = useState<'none' | 'general' | 'standard' | 'advanced' | 'elite'>('none');
+    const [familyOnly, setFamilyOnly] = useState(false);
     const [numProp, setNumProp] = useState('1');
     const [number1, setNumber1] = useState('');
     const [number2, setNumber2] = useState('');
@@ -820,51 +864,67 @@ function HouseForm() {
     const [duration, setDuration] = useState('per week');
 
     const generatedAd = useMemo(() => {
-        let propStr = '';
-        const plural = numProp === '2';
-        let pName = propType;
-        if (plural) pName = propType === 'house' ? 'houses' : (propType === 'apartment' ? 'apartments' : (propType === 'mansion' ? 'mansions' : 'Casino penthouses'));
+        const isRent = action.toLowerCase().includes('rent');
+        const familyPhrase =
+            family === 'general' ? 'a family' :
+            family === 'standard' ? 'a standard family' :
+            family === 'advanced' ? 'an advanced family' :
+            family === 'elite' ? 'an elite family' : '';
+        const isStandaloneFamily = !isRent && Boolean(familyPhrase) && familyOnly;
 
-        if (number1 || number2) {
-            let nums = [];
-            if (number1) nums.push(`№${number1}`);
-            if (number2) nums.push(`№${number2}`);
-            propStr = `${pName} ${nums.join(' and ')}`;
+        let baseStr = '';
+        if (isStandaloneFamily) {
+            baseStr = `${action} ${familyPhrase}`;
         } else {
-            propStr = `${plural ? '2 ' + pName : (propType === 'apartment' ? 'an' : 'a') + ' ' + pName}`;
+            let propStr = '';
+            const plural = numProp === '2';
+            let pName = propType;
+            if (plural) pName = propType === 'house' ? 'houses' : (propType === 'apartment' ? 'apartments' : (propType === 'mansion' ? 'mansions' : 'Casino penthouses'));
+
+            if (number1 || number2) {
+                const nums = [];
+                if (number1) nums.push(`№${number1}`);
+                if (number2) nums.push(`№${number2}`);
+                propStr = `${pName} ${nums.join(' and ')}`;
+            } else {
+                propStr = `${plural ? '2 ' + pName : (propType === 'apartment' ? 'an' : 'a') + ' ' + pName}`;
+            }
+
+            const feats = [];
+            const hasFamily = !isRent && Boolean(familyPhrase);
+            if (hasFamily) feats.push(familyPhrase);
+            if (garden) feats.push(plural ? 'gardens' : (hasFamily ? 'garden' : 'a garden'));
+            if (garages !== 'None') feats.push(`${garages} g.s.`);
+            if (warehouses !== 'None') feats.push(`${warehouses} w.h.`);
+            if (interior) feats.push('custom interior');
+            if (insurance) feats.push('insurance');
+
+            if (extras.helipad) feats.push(plural ? 'helipads' : 'helipad');
+            if (extras.tennis) feats.push(plural ? 'tennis courts' : 'tennis court');
+            if (extras.driveway) feats.push(plural ? 'long driveways' : 'long driveway');
+            if (extras.pool) feats.push(plural ? 'swimming pools' : 'swimming pool');
+
+            if (view !== 'None') feats.push(`${view} view`);
+
+            let featsStr = '';
+            if (feats.length === 1) featsStr = ` with ${feats[0]}`;
+            else if (feats.length > 1) {
+                const last = feats.pop();
+                featsStr = ` with ${feats.join(', ')} and ${last}`;
+            }
+
+            const locStr = location.trim() ? ` ${locType} ${location.trim()}` : '';
+            baseStr = `${action} ${propStr}${featsStr}${locStr}`;
         }
 
-        let feats = [];
-        if (garden) feats.push(plural ? 'gardens' : 'a garden');
-        if (garages !== 'None') feats.push(`${garages} g.s.`);
-        if (warehouses !== 'None') feats.push(`${warehouses} w.h.`);
-        if (interior) feats.push('custom interior');
-        if (insurance) feats.push('insurance');
+        const formattedPrice = formatPrice(price, 'House Ads', isStandaloneFamily ? '' : propType, action);
 
-        if (extras.helipad) feats.push(plural ? 'helipads' : 'helipad');
-        if (extras.tennis) feats.push(plural ? 'tennis courts' : 'tennis court');
-        if (extras.driveway) feats.push(plural ? 'long driveways' : 'long driveway');
-        if (extras.pool) feats.push(plural ? 'swimming pools' : 'swimming pool');
-
-        if (view !== 'None') feats.push(`${view} view`);
-
-        let featsStr = '';
-        if (feats.length === 1) featsStr = ` with ${feats[0]}`;
-        else if (feats.length > 1) {
-            const last = feats.pop();
-            featsStr = ` with ${feats.join(', ')} and ${last}`;
-        }
-
-        const locStr = location.trim() ? ` ${locType} ${location.trim()}` : '';
-        const formattedPrice = formatPrice(price, 'House Ads', propType, action);
-
-        let baseStr = `${action} ${propStr}${featsStr}${locStr}`;
         let priceStr = '';
         if (formattedPrice) {
-            let label = action === 'Buying' || action === 'Looking to rent' ? 'Budget' : (action === 'Renting out' ? 'Rent' : 'Price');
+            const label = action === 'Buying' || action === 'Looking to rent' ? 'Budget' : (action === 'Renting out' ? 'Rent' : 'Price');
             // Only append duration when there's an actual price (not Negotiable)
-            let durStr = (action.toLowerCase().includes('rent') && !formattedPrice.includes('Negotiable')) ? ` ${duration}` : '';
-            let val = `${formattedPrice}${durStr}`;
+            const durStr = (isRent && !formattedPrice.includes('Negotiable')) ? ` ${duration}` : '';
+            const val = `${formattedPrice}${durStr}`;
             priceStr = `. ${label}: ${val}${getDot(val)}`;
 
             if (baseStr.endsWith('.')) {
@@ -873,18 +933,51 @@ function HouseForm() {
         }
 
         return baseStr + priceStr;
-    }, [action, propType, numProp, number1, number2, garages, warehouses, interior, insurance, garden, extras, view, location, locType, price, duration]);
+    }, [action, propType, family, familyOnly, numProp, number1, number2, garages, warehouses, interior, insurance, garden, extras, view, location, locType, price, duration]);
+
+    const isRent = action.toLowerCase().includes('rent');
+    const isStandaloneFamily = !isRent && family !== 'none' && familyOnly;
 
     return (
         <div className="flex flex-col gap-4 animate-in fade-in duration-300">
-            <div className="flex gap-2 bg-slate-100 p-1 rounded-lg border border-slate-400">
-                {['Selling', 'Buying', 'Renting out', 'Looking to rent'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded-md text-xs font-medium transition-colors ${action === t ? 'bg-sky-500/20 text-sky-400' : 'text-slate-600 hover:bg-slate-200'}`}>{t}</button>)}
+            <div className="flex gap-2 bg-neutral-100 p-1 rounded-lg border border-neutral-400">
+                {['Selling', 'Buying', 'Renting out', 'Looking to rent'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded-md text-xs font-medium transition-colors ${action === t ? 'bg-brand-500/20 text-brand-400' : 'text-neutral-600 hover:bg-neutral-200'}`}>{t}</button>)}
             </div>
 
+            {!isRent && (
+                <div className="flex items-end gap-3">
+                    <div className="flex-1">
+                        <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Family</label>
+                        <select
+                            value={family}
+                            onChange={e => {
+                                const val = e.target.value as 'none' | 'general' | 'standard' | 'advanced' | 'elite';
+                                setFamily(val);
+                                if (val === 'none') setFamilyOnly(false);
+                            }}
+                            className="w-full bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none"
+                        >
+                            <option value="none">No Family</option>
+                            <option value="general">Family</option>
+                            <option value="standard">Standard Family</option>
+                            <option value="advanced">Advanced Family (Level 3)</option>
+                            <option value="elite">Elite Family (Level 4)</option>
+                        </select>
+                    </div>
+                    {family !== 'none' && (
+                        <label className="flex items-center gap-1.5 bg-neutral-100 px-3 py-2 rounded border border-neutral-400 text-xs font-medium text-neutral-800 whitespace-nowrap cursor-pointer">
+                            <input type="checkbox" checked={familyOnly} onChange={e => setFamilyOnly(e.target.checked)} />
+                            Family only
+                        </label>
+                    )}
+                </div>
+            )}
+
+            {!isStandaloneFamily && (<>
             <div className="grid grid-cols-2 gap-4">
                 <div>
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Property Type</label>
-                    <select value={propType} onChange={e => setPropType(e.target.value)} className="w-full bg-slate-100 border border-slate-400 p-2 rounded text-slate-900 outline-none">
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Property Type</label>
+                    <select value={propType} onChange={e => setPropType(e.target.value)} className="w-full bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none">
                         <option value="house">House</option>
                         <option value="apartment">Apartment</option>
                         <option value="mansion">Mansion</option>
@@ -892,40 +985,40 @@ function HouseForm() {
                     </select>
                 </div>
                 <div>
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Prop. Numbers (Optional)</label>
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Prop. Numbers (Optional)</label>
                     <div className="flex gap-2">
-                        <button onClick={() => setNumProp(numProp === '2' ? '1' : '2')} className={`px-3 rounded border font-bold text-[10px] transition-all uppercase tracking-tighter ${numProp === '2' ? 'bg-sky-500 text-white border-sky-600 shadow-sm' : 'bg-slate-200 text-slate-600 border-slate-300 hover:bg-slate-300'}`}>2</button>
-                        <input type="text" value={number1} onChange={e => { setNumber1(e.target.value); if (e.target.value && number2) setNumProp('2'); else if (!e.target.value && !number2 && numProp !== '2') setNumProp('1'); }} placeholder="No. 1" className="flex-1 bg-slate-100 border border-slate-400 p-2 rounded text-sm text-slate-900 outline-none" />
-                        <input type="text" value={number2} onChange={e => { setNumber2(e.target.value); if (e.target.value) setNumProp('2'); else if (!number1 && numProp !== '2') setNumProp('1'); }} placeholder="No. 2" className="flex-1 bg-slate-100 border border-slate-400 p-2 rounded text-sm text-slate-900 outline-none" />
+                        <button onClick={() => setNumProp(numProp === '2' ? '1' : '2')} className={`px-3 rounded border font-bold text-[10px] transition-all uppercase tracking-tighter ${numProp === '2' ? 'bg-brand-500 text-white border-brand-600 shadow-sm' : 'bg-neutral-200 text-neutral-600 border-neutral-300 hover:bg-neutral-300'}`}>2</button>
+                        <input type="text" value={number1} onChange={e => { setNumber1(e.target.value); if (e.target.value && number2) setNumProp('2'); else if (!e.target.value && !number2 && numProp !== '2') setNumProp('1'); }} placeholder="No. 1" className="flex-1 bg-neutral-100 border border-neutral-400 p-2 rounded text-sm text-neutral-900 outline-none" />
+                        <input type="text" value={number2} onChange={e => { setNumber2(e.target.value); if (e.target.value) setNumProp('2'); else if (!number1 && numProp !== '2') setNumProp('1'); }} placeholder="No. 2" className="flex-1 bg-neutral-100 border border-neutral-400 p-2 rounded text-sm text-neutral-900 outline-none" />
                     </div>
                 </div>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
                 <div>
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Garage Spaces (g.s.)</label>
-                    <select value={garages} onChange={e => setGarages(e.target.value)} className="w-full bg-slate-100 border border-slate-400 p-2 rounded text-slate-900 outline-none">
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Garage Spaces (g.s.)</label>
+                    <select value={garages} onChange={e => setGarages(e.target.value)} className="w-full bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none">
                         {['None', '2', '5', '9', '25', '30'].map(x => <option key={x} value={x}>{x}</option>)}
                     </select>
                 </div>
                 <div>
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Warehouse Spaces (w.h.)</label>
-                    <select value={warehouses} onChange={e => setWarehouses(e.target.value)} className="w-full bg-slate-100 border border-slate-400 p-2 rounded text-slate-900 outline-none">
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Warehouse Spaces (w.h.)</label>
+                    <select value={warehouses} onChange={e => setWarehouses(e.target.value)} className="w-full bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none">
                         {['None', '3', '4', '5'].map(x => <option key={x} value={x}>{x}</option>)}
                     </select>
                 </div>
             </div>
 
             <div>
-                <label className="text-xs font-semibold text-slate-700 uppercase block mb-2">Amenities</label>
+                <label className="text-xs font-semibold text-neutral-700 uppercase block mb-2">Amenities</label>
                 <div className="flex flex-wrap gap-2">
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={interior} onChange={e => setInterior(e.target.checked)} /> Interior</label>
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={insurance} onChange={e => setInsurance(e.target.checked)} /> Insurance</label>
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={garden} onChange={e => setGarden(e.target.checked)} /> Garden</label>
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={extras.helipad} onChange={e => setExtras({ ...extras, helipad: e.target.checked })} /> Helipad</label>
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={extras.pool} onChange={e => setExtras({ ...extras, pool: e.target.checked })} /> Pool</label>
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={extras.tennis} onChange={e => setExtras({ ...extras, tennis: e.target.checked })} /> Tennis</label>
-                    <label className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded border border-slate-400"><input type="checkbox" checked={extras.driveway} onChange={e => setExtras({ ...extras, driveway: e.target.checked })} /> Driveway</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={interior} onChange={e => setInterior(e.target.checked)} /> Interior</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={insurance} onChange={e => setInsurance(e.target.checked)} /> Insurance</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={garden} onChange={e => setGarden(e.target.checked)} /> Garden</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={extras.helipad} onChange={e => setExtras({ ...extras, helipad: e.target.checked })} /> Helipad</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={extras.pool} onChange={e => setExtras({ ...extras, pool: e.target.checked })} /> Pool</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={extras.tennis} onChange={e => setExtras({ ...extras, tennis: e.target.checked })} /> Tennis</label>
+                    <label className="flex items-center gap-1 bg-neutral-100 px-2 py-1 rounded border border-neutral-400"><input type="checkbox" checked={extras.driveway} onChange={e => setExtras({ ...extras, driveway: e.target.checked })} /> Driveway</label>
                 </div>
             </div>
 
@@ -933,7 +1026,7 @@ function HouseForm() {
                 <div className="relative flex gap-1">
                     <button
                         onClick={() => setLocType(locType === 'in' ? 'near' : 'in')}
-                        className={`px-3 rounded border font-bold text-[10px] transition-all uppercase tracking-tighter ${locType === 'near' ? 'bg-amber-500 text-white border-amber-600 shadow-sm' : 'bg-slate-200 text-slate-600 border-slate-300 hover:bg-slate-300'}`}
+                        className={`px-3 rounded border font-bold text-[10px] transition-all uppercase tracking-tighter ${locType === 'near' ? 'bg-amber-500 text-white border-amber-600 shadow-sm' : 'bg-neutral-200 text-neutral-600 border-neutral-300 hover:bg-neutral-300'}`}
                         title="Toggle: Location 'in' or 'near'"
                     >
                         {locType}
@@ -942,19 +1035,20 @@ function HouseForm() {
                         <Autocomplete options={GLOBAL_LOCATIONS} value={location} onChange={val => setLocation(val)} placeholder="Location (e.g. Vinewood Hills)" />
                     </div>
                 </div>
-                <select value={view} onChange={e => setView(e.target.value)} className="bg-slate-100 border border-slate-400 p-2 rounded text-slate-900 outline-none text-sm w-full h-full">
+                <select value={view} onChange={e => setView(e.target.value)} className="bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none text-sm w-full h-full">
                     {['None', 'nice', 'beautiful', 'great', 'good'].map(v => <option key={v} value={v}>{v === 'None' ? 'No view' : v + ' view'}</option>)}
                 </select>
             </div>
+            </>)}
 
             <div>
-                <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">
+                <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">
                     {action.includes('Buying') || action.includes('Looking to rent') ? 'Budget' : (action.includes('Renting out') ? 'Rent' : 'Price')} (k/m supported)
                 </label>
                 <div className="flex gap-4">
-                    <input type="text" value={price} onChange={e => setPrice(e.target.value)} placeholder={action.includes('Buying') ? 'e.g. 5m' : 'e.g. 15m'} className="flex-1 bg-slate-100 border border-slate-400 p-2 rounded text-slate-900 outline-none font-mono" />
+                    <input type="text" value={price} onChange={e => setPrice(e.target.value)} placeholder={action.includes('Buying') ? 'e.g. 5m' : 'e.g. 15m'} className="flex-1 bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none font-mono" />
                     {action.toLowerCase().includes('rent') && (
-                        <select value={duration} onChange={e => setDuration(e.target.value)} className="w-[120px] bg-slate-100 border border-slate-400 p-2 rounded text-slate-900 outline-none text-sm">
+                        <select value={duration} onChange={e => setDuration(e.target.value)} className="w-[120px] bg-neutral-100 border border-neutral-400 p-2 rounded text-neutral-900 outline-none text-sm">
                             <option value="per week">per week</option>
                             <option value="per day">per day</option>
                         </select>
@@ -1001,11 +1095,11 @@ function BusinessForm() {
 
     return (
         <div className="flex flex-col gap-4 animate-in fade-in duration-300">
-            <div className="flex gap-2 bg-slate-100 p-1 rounded-lg border border-slate-400 w-64">
-                {['Selling', 'Buying'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded-md text-xs font-medium transition-colors ${action === t ? 'bg-sky-500/20 text-sky-400' : 'text-slate-600 hover:bg-slate-200'}`}>{t}</button>)}
+            <div className="flex gap-2 bg-neutral-100 p-1 rounded-lg border border-neutral-400 w-64">
+                {['Selling', 'Buying'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded-md text-xs font-medium transition-colors ${action === t ? 'bg-brand-500/20 text-brand-400' : 'text-neutral-600 hover:bg-neutral-200'}`}>{t}</button>)}
             </div>
 
-            <select value={bType} onChange={e => setBType(e.target.value)} className="bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none">
+            <select value={bType} onChange={e => setBType(e.target.value)} className="bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none">
                 <option value="private business">Generic (Private Business)</option>
                 <option value="family business">Family Business</option>
                 <option value="Plantation">Plantation</option>
@@ -1042,8 +1136,8 @@ function BusinessForm() {
             {bType === 'Plantation' && (
                 <div className="grid grid-cols-2 gap-4 animate-in slide-in-from-top-1 duration-200">
                     <div>
-                        <label className="text-xs font-bold text-slate-500 uppercase mb-1 block">Property Category</label>
-                        <select value={beds} onChange={e => setBeds(e.target.value)} className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none">
+                        <label className="text-xs font-bold text-neutral-500 uppercase mb-1 block">Property Category</label>
+                        <select value={beds} onChange={e => setBeds(e.target.value)} className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none">
                             <option value="None">None</option>
                             <option value="10-Bed">10-Bed</option>
                             <option value="15-Bed">15-Bed</option>
@@ -1051,8 +1145,8 @@ function BusinessForm() {
                         </select>
                     </div>
                     <div>
-                        <label className="text-xs font-bold text-slate-500 uppercase mb-1 block">Seed / Fruit Type</label>
-                        <select value={fruit} onChange={e => setFruit(e.target.value)} className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none">
+                        <label className="text-xs font-bold text-neutral-500 uppercase mb-1 block">Seed / Fruit Type</label>
+                        <select value={fruit} onChange={e => setFruit(e.target.value)} className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none">
                             <option value="None">None</option>
                             <option value="Cabbage">Cabbage</option>
                             <option value="Pineapple">Pineapple</option>
@@ -1064,11 +1158,11 @@ function BusinessForm() {
             )}
 
             <div className="grid grid-cols-2 gap-4">
-                <input type="text" value={num} onChange={e => setNum(e.target.value)} placeholder="Bus. Number (e.g. 27)" className="bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none" />
+                <input type="text" value={num} onChange={e => setNum(e.target.value)} placeholder="Bus. Number (e.g. 27)" className="bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none" />
                 <div className="relative flex gap-1 h-[46px]">
                     <button
                         onClick={() => setLocType(locType === 'in' ? 'near' : 'in')}
-                        className={`px-3 rounded border font-bold text-[10px] transition-all uppercase tracking-tighter ${locType === 'near' ? 'bg-amber-500 text-white border-amber-600 shadow-sm' : 'bg-slate-200 text-slate-600 border-slate-300 hover:bg-slate-300'}`}
+                        className={`px-3 rounded border font-bold text-[10px] transition-all uppercase tracking-tighter ${locType === 'near' ? 'bg-amber-500 text-white border-amber-600 shadow-sm' : 'bg-neutral-200 text-neutral-600 border-neutral-300 hover:bg-neutral-300'}`}
                         title="Toggle: Location 'in' or 'near'"
                     >
                         {locType}
@@ -1080,8 +1174,8 @@ function BusinessForm() {
             </div>
 
             <div>
-                <label className="text-sm font-semibold text-slate-700 uppercase block mb-2">{action === 'Buying' ? 'Budget' : 'Price'} (k/m supported)</label>
-                <input type="text" value={price} onChange={e => setPrice(e.target.value)} placeholder="e.g. 10m" className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none font-mono" />
+                <label className="text-sm font-semibold text-neutral-700 uppercase block mb-2">{action === 'Buying' ? 'Budget' : 'Price'} (k/m supported)</label>
+                <input type="text" value={price} onChange={e => setPrice(e.target.value)} placeholder="e.g. 10m" className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none font-mono" />
             </div>
             <CopyBox text={generatedAd} tabName="BUSINESS" />
         </div>
@@ -1100,9 +1194,9 @@ function WorkForm() {
     const [rate, setRate] = useState('None');
 
     const generatedAd = useMemo(() => {
-        let j = job.trim();
-        let jLow = j.toLowerCase();
-        let aStr = addA ? 'a ' : '';
+        const j = job.trim();
+        const jLow = j.toLowerCase();
+        const aStr = addA ? 'a ' : '';
         let prefix = '';
 
         let xStr = exp.trim() ? ` with ${exp} years of experience` : '';
@@ -1112,7 +1206,7 @@ function WorkForm() {
         if (action === 'Hiring') {
             prefix = `Hiring ${aStr}${j}`;
             if (jLow.startsWith('site')) {
-                const map: any = {
+                const map: Record<string, string> = {
                     'site1': 'construction site №1, on Vespucci Boulevard',
                     'site2': 'construction site №2, on Calais Avenue',
                     'site3': 'construction site №3, in Pillbox Hill',
@@ -1128,7 +1222,7 @@ function WorkForm() {
             } else if (jLow.includes('solar panel') || jLow.includes('plantation')) {
                 prefix = `Looking for a job to plant a solar panel`;
             } else {
-                let defaultA = aStr ? aStr : (jLow.match(/^[aeiou]/) ? 'an ' : 'a ');
+                const defaultA = aStr ? aStr : (jLow.match(/^[aeiou]/) ? 'an ' : 'a ');
                 prefix = `Looking for work as ${defaultA}${j}`;
             }
         }
@@ -1140,24 +1234,24 @@ function WorkForm() {
         const fP = formatPrice(salary, 'Work Ads', '');
         let pStr = '';
         if (fP) {
-            const rt = rate === 'None' ? '' : ` ${rate}`; let val = `${fP}${rt}`; pStr = `. Salary: ${val}${getDot(val)}`;
+            const rt = rate === 'None' ? '' : ` ${rate}`; const val = `${fP}${rt}`; pStr = `. Salary: ${val}${getDot(val)}`;
         }
         return `${prefix}${xStr}${sStr}${lStr}${pStr}`;
     }, [action, job, addA, exp, site, loc, salary, rate]);
 
     return (
         <div className="flex flex-col gap-4 animate-in fade-in duration-300">
-            <div className="flex gap-2 bg-slate-100 p-1 rounded-lg border border-slate-400">
-                {['Hiring', 'Looking for a job'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded-md text-xs font-medium transition-colors ${action === t ? 'bg-sky-500/20 text-sky-400' : 'text-slate-600 hover:bg-slate-200'}`}>{t}</button>)}
+            <div className="flex gap-2 bg-neutral-100 p-1 rounded-lg border border-neutral-400">
+                {['Hiring', 'Looking for a job'].map(t => <button key={t} onClick={() => setAction(t)} className={`flex-1 py-1 rounded-md text-xs font-medium transition-colors ${action === t ? 'bg-brand-500/20 text-brand-400' : 'text-neutral-600 hover:bg-neutral-200'}`}>{t}</button>)}
             </div>
 
             <div className="grid grid-cols-2 gap-4">
                 <div>
                     <div className="flex justify-between items-center mb-1">
-                        <label className="text-xs font-semibold text-slate-700 uppercase">Job Type / Role</label>
-                        <label className="text-[10px] uppercase font-bold text-sky-600 flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={addA} onChange={e => setAddA(e.target.checked)} /> +A</label>
+                        <label className="text-xs font-semibold text-neutral-700 uppercase">Job Type / Role</label>
+                        <label className="text-[10px] uppercase font-bold text-brand-600 flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={addA} onChange={e => setAddA(e.target.checked)} /> +A</label>
                     </div>
-                    <input list="work-roles" value={job} onChange={e => setJob(e.target.value)} placeholder="e.g. professional dancers" className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none" />
+                    <input list="work-roles" value={job} onChange={e => setJob(e.target.value)} placeholder="e.g. professional dancers" className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none" />
                     <datalist id="work-roles">
                         <option value="site1">construction site №1</option>
                         <option value="site2">construction site №2</option>
@@ -1186,24 +1280,24 @@ function WorkForm() {
                     </datalist>
                 </div>
                 <div>
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Years of Exp (Level)</label>
-                    <input type="text" value={exp} onChange={e => setExp(e.target.value)} placeholder="e.g. 3" className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none" />
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Years of Exp (Level)</label>
+                    <input type="text" value={exp} onChange={e => setExp(e.target.value)} placeholder="e.g. 3" className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none" />
                 </div>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
-                <input type="text" value={site} onChange={e => setSite(e.target.value)} placeholder="Site (e.g. construction site №1)" className="bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none" />
-                <input type="text" value={loc} onChange={e => setLoc(e.target.value)} placeholder="Location (e.g. Vespucci Boulevard)" className="bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none" />
+                <input type="text" value={site} onChange={e => setSite(e.target.value)} placeholder="Site (e.g. construction site №1)" className="bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none" />
+                <input type="text" value={loc} onChange={e => setLoc(e.target.value)} placeholder="Location (e.g. Vespucci Boulevard)" className="bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none" />
             </div>
 
             <div className="grid grid-cols-2 gap-4">
                 <div className="flex-1">
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Salary (k/m supported)</label>
-                    <input type="text" value={salary} onChange={e => setSalary(e.target.value)} placeholder="e.g. 50k" className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 font-mono outline-none" />
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Salary (k/m supported)</label>
+                    <input type="text" value={salary} onChange={e => setSalary(e.target.value)} placeholder="e.g. 50k" className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 font-mono outline-none" />
                 </div>
                 <div className="flex-1">
-                    <label className="text-xs font-semibold text-slate-700 uppercase block mb-1">Rate</label>
-                    <select value={rate} onChange={e => setRate(e.target.value)} className="w-full bg-slate-100 border border-slate-400 p-3 rounded text-slate-900 outline-none">
+                    <label className="text-xs font-semibold text-neutral-700 uppercase block mb-1">Rate</label>
+                    <select value={rate} onChange={e => setRate(e.target.value)} className="w-full bg-neutral-100 border border-neutral-400 p-3 rounded text-neutral-900 outline-none">
                         <option value="None">Flat Rate (None)</option>
                         <option value="per hour">per hour</option>
                         <option value="per day">per day</option>
@@ -1216,7 +1310,7 @@ function WorkForm() {
 }
 
 // ------------- DATING -------------
-function DatingForm({ options }: { options: string[] }) {
+function DatingForm() {
     const templates = [
         "Looking for a family.",
         "Looking for family members.",
@@ -1241,14 +1335,14 @@ function DatingForm({ options }: { options: string[] }) {
 
     return (
         <div className="flex flex-col gap-4 animate-in fade-in duration-300">
-            <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search dating templates..." className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono" />
+            <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search dating templates..." className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono" />
             <div className="grid grid-cols-1 gap-2 max-h-[400px] overflow-y-auto pr-1">
                 {filtered.map((t, i) => (
-                    <button key={i} onClick={() => handleCopy(t, i)} className={`text-left p-3 rounded-lg border transition-all text-sm ${copiedIdx === i ? 'bg-green-50 border-green-400 text-green-700' : 'bg-white border-slate-300 hover:border-sky-400 hover:bg-sky-50 text-slate-800'}`}>
+                    <button key={i} onClick={() => handleCopy(t, i)} className={`text-left p-3 rounded-lg border transition-all text-sm ${copiedIdx === i ? 'bg-green-50 border-green-400 text-green-700' : 'bg-white border-neutral-300 hover:border-brand-400 hover:bg-brand-50 text-neutral-800'}`}>
                         {copiedIdx === i ? '✓ Copied!' : t}
                     </button>
                 ))}
-                {filtered.length === 0 && <p className="text-slate-500 text-center py-6 font-mono text-sm">No templates found.</p>}
+                {filtered.length === 0 && <p className="text-neutral-500 text-center py-6 font-mono text-sm">No templates found.</p>}
             </div>
         </div>
     );
@@ -1350,17 +1444,17 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
 
     return (
         <div className="flex flex-col gap-4 animate-in fade-in duration-300">
-            <div className="flex flex-col gap-1 bg-slate-100 p-1 rounded-lg border border-slate-400">
+            <div className="flex flex-col gap-1 bg-neutral-100 p-1 rounded-lg border border-neutral-400">
                 <div className="flex flex-wrap gap-1">
                     {allCategories.slice(0, 5).map(t => (
-                        <button key={t} onClick={() => setCategory(t)} className={`flex-1 py-2 rounded-md text-[10px] font-bold transition-all uppercase tracking-wider ${category === t ? 'bg-sky-500 text-white shadow-md' : 'text-slate-600 hover:bg-slate-200'}`}>
+                        <button key={t} onClick={() => setCategory(t)} className={`flex-1 py-2 rounded-md text-[10px] font-bold transition-all uppercase tracking-wider ${category === t ? 'bg-brand-500 text-white shadow-md' : 'text-neutral-600 hover:bg-neutral-200'}`}>
                             {t}
                         </button>
                     ))}
                 </div>
                 <div className="flex flex-wrap gap-1">
                     {allCategories.slice(5).map(t => (
-                        <button key={t} onClick={() => setCategory(t)} className={`flex-1 py-2 rounded-md text-[10px] font-bold transition-all uppercase tracking-wider ${category === t ? 'bg-sky-500 text-white shadow-md' : 'text-slate-600 hover:bg-slate-200'}`}>
+                        <button key={t} onClick={() => setCategory(t)} className={`flex-1 py-2 rounded-md text-[10px] font-bold transition-all uppercase tracking-wider ${category === t ? 'bg-brand-500 text-white shadow-md' : 'text-neutral-600 hover:bg-neutral-200'}`}>
                             {t}
                         </button>
                     ))}
@@ -1369,8 +1463,8 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
 
             {(category === 'Racing' || category === 'Poker') && (
                 <div className="animate-in slide-in-from-top-2 duration-200">
-                    <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Bet Amount (k/m supported)</label>
-                    <input type="text" value={bet} onChange={e => setBet(e.target.value)} placeholder="e.g. 50k" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono" />
+                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Bet Amount (k/m supported)</label>
+                    <input type="text" value={bet} onChange={e => setBet(e.target.value)} placeholder="e.g. 50k" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono" />
                 </div>
             )}
 
@@ -1378,19 +1472,19 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
                 <div className="flex flex-col gap-4 animate-in slide-in-from-top-2 duration-200">
                     <div className="flex gap-2">
                         {['house', 'location'].map(t => (
-                            <button key={t} onClick={() => setPartyType(t)} className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${partyType === t ? 'bg-amber-500 text-white shadow-md' : 'bg-slate-200 text-slate-500 hover:bg-slate-300'}`}>
+                            <button key={t} onClick={() => setPartyType(t)} className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${partyType === t ? 'bg-amber-500 text-white shadow-md' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'}`}>
                                 at {t}
                             </button>
                         ))}
                     </div>
                     {partyType === 'house' ? (
                         <div>
-                            <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">House Number</label>
-                            <input type="text" value={houseNum} onChange={e => setHouseNum(e.target.value)} placeholder="e.g. 562" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-amber-500 font-mono" />
+                            <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">House Number</label>
+                            <input type="text" value={houseNum} onChange={e => setHouseNum(e.target.value)} placeholder="e.g. 562" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-amber-500 font-mono" />
                         </div>
                     ) : (
                         <div>
-                            <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Specific Location</label>
+                            <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Specific Location</label>
                             <Autocomplete options={GLOBAL_LOCATIONS} value={location} onChange={val => setLocation(val)} placeholder="e.g. the beach" />
                         </div>
                     )}
@@ -1400,35 +1494,35 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
             {category === 'Beach Market' && (
                 <div className="flex flex-col gap-3 animate-in slide-in-from-top-2 duration-200">
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Shop Number</label>
-                        <input type="text" value={shopNum} onChange={e => setShopNum(e.target.value)} placeholder="e.g. 27" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono" />
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Shop Number</label>
+                        <input type="text" value={shopNum} onChange={e => setShopNum(e.target.value)} placeholder="e.g. 27" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono" />
                     </div>
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">What is being sold</label>
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">What is being sold</label>
                         <Autocomplete options={['a variety of items', ...allItemOptions]} value={shopItem} onChange={val => setShopItem(val)} placeholder="e.g. juices" />
                     </div>
-                    <label className="flex items-center gap-2 bg-white border border-slate-300 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50">
-                        <input type="checkbox" checked={shopGoodPrice} onChange={e => setShopGoodPrice(e.target.checked)} className="accent-sky-500" />
-                        <span className="text-xs font-bold text-slate-600 uppercase">For good prices</span>
+                    <label className="flex items-center gap-2 bg-white border border-neutral-300 px-3 py-2 rounded-lg cursor-pointer hover:bg-neutral-50">
+                        <input type="checkbox" checked={shopGoodPrice} onChange={e => setShopGoodPrice(e.target.checked)} className="accent-brand-500" />
+                        <span className="text-xs font-bold text-neutral-600 uppercase">For good prices</span>
                     </label>
                 </div>
             )}
 
             {category === 'License Plate' && (
                 <div className="flex flex-col gap-3 animate-in slide-in-from-top-2 duration-200">
-                    <label className="flex items-center gap-2 bg-white border border-slate-300 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50">
+                    <label className="flex items-center gap-2 bg-white border border-neutral-300 px-3 py-2 rounded-lg cursor-pointer hover:bg-neutral-50">
                         <input type="checkbox" checked={plateSpecial} onChange={e => setPlateSpecial(e.target.checked)} className="accent-red-500" />
-                        <span className="text-xs font-bold text-slate-600 uppercase">Special plate (hide number)</span>
+                        <span className="text-xs font-bold text-neutral-600 uppercase">Special plate (hide number)</span>
                     </label>
                     {!plateSpecial && (
                         <div>
-                            <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Plate Number</label>
-                            <input type="text" value={plateNum} onChange={e => setPlateNum(e.target.value)} placeholder="e.g. 1ABC234" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono tracking-widest" />
+                            <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Plate Number</label>
+                            <input type="text" value={plateNum} onChange={e => setPlateNum(e.target.value)} placeholder="e.g. 1ABC234" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono tracking-widest" />
                         </div>
                     )}
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Price (k/m supported)</label>
-                        <input type="text" value={platePrice} onChange={e => setPlatePrice(e.target.value)} placeholder="e.g. 500k" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono" />
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Price (k/m supported)</label>
+                        <input type="text" value={platePrice} onChange={e => setPlatePrice(e.target.value)} placeholder="e.g. 500k" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono" />
                     </div>
                 </div>
             )}
@@ -1436,16 +1530,16 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
             {category === 'Sim Cards' && (
                 <div className="flex flex-col gap-3 animate-in slide-in-from-top-2 duration-200">
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Sim Card 1 (XX-XX-XXX)</label>
-                        <input type="text" value={sim1} onChange={e => setSim1(e.target.value)} placeholder="e.g. 11-11-111" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono tracking-widest" />
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Sim Card 1 (XX-XX-XXX)</label>
+                        <input type="text" value={sim1} onChange={e => setSim1(e.target.value)} placeholder="e.g. 11-11-111" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono tracking-widest" />
                     </div>
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Sim Card 2 (optional)</label>
-                        <input type="text" value={sim2} onChange={e => setSim2(e.target.value)} placeholder="e.g. 22-22-222" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono tracking-widest" />
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Sim Card 2 (optional)</label>
+                        <input type="text" value={sim2} onChange={e => setSim2(e.target.value)} placeholder="e.g. 22-22-222" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono tracking-widest" />
                     </div>
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Price (k/m supported)</label>
-                        <input type="text" value={simPrice} onChange={e => setSimPrice(e.target.value)} placeholder="e.g. negotiable" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono" />
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Price (k/m supported)</label>
+                        <input type="text" value={simPrice} onChange={e => setSimPrice(e.target.value)} placeholder="e.g. negotiable" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono" />
                     </div>
                 </div>
             )}
@@ -1453,28 +1547,28 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
             {category === 'Private Stall' && (
                 <div className="flex flex-col gap-3 animate-in slide-in-from-top-2 duration-200">
                     <div>
-                        <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">What is being sold</label>
+                        <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">What is being sold</label>
                         <Autocomplete options={['a variety of items', ...allItemOptions]} value={stallItem} onChange={val => setStallItem(val)} placeholder="e.g. juices" />
                     </div>
-                    <label className="flex items-center gap-2 bg-white border border-slate-300 px-3 py-2 rounded-lg cursor-pointer hover:bg-slate-50">
-                        <input type="checkbox" checked={stallGoodPrice} onChange={e => setStallGoodPrice(e.target.checked)} className="accent-sky-500" />
-                        <span className="text-xs font-bold text-slate-600 uppercase">For good prices</span>
+                    <label className="flex items-center gap-2 bg-white border border-neutral-300 px-3 py-2 rounded-lg cursor-pointer hover:bg-neutral-50">
+                        <input type="checkbox" checked={stallGoodPrice} onChange={e => setStallGoodPrice(e.target.checked)} className="accent-brand-500" />
+                        <span className="text-xs font-bold text-neutral-600 uppercase">For good prices</span>
                     </label>
                     <div className="flex gap-2">
                         {['location', 'house'].map(t => (
-                            <button key={t} onClick={() => setStallLocType(t)} className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${stallLocType === t ? 'bg-amber-500 text-white shadow-md' : 'bg-slate-200 text-slate-500 hover:bg-slate-300'}`}>
+                            <button key={t} onClick={() => setStallLocType(t)} className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${stallLocType === t ? 'bg-amber-500 text-white shadow-md' : 'bg-neutral-200 text-neutral-500 hover:bg-neutral-300'}`}>
                                 next to {t}
                             </button>
                         ))}
                     </div>
                     {stallLocType === 'house' ? (
                         <div>
-                            <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">House Number</label>
-                            <input type="text" value={stallHouseNum} onChange={e => setStallHouseNum(e.target.value)} placeholder="e.g. 1332" className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-amber-500 font-mono" />
+                            <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">House Number</label>
+                            <input type="text" value={stallHouseNum} onChange={e => setStallHouseNum(e.target.value)} placeholder="e.g. 1332" className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-amber-500 font-mono" />
                         </div>
                     ) : (
                         <div>
-                            <label className="text-xs font-bold text-slate-600 uppercase mb-1.5 block">Location</label>
+                            <label className="text-xs font-bold text-neutral-600 uppercase mb-1.5 block">Location</label>
                             <Autocomplete options={GLOBAL_LOCATIONS} value={stallLocation} onChange={val => setStallLocation(val)} placeholder="e.g. Paleto Bay Parking" />
                         </div>
                     )}
@@ -1487,7 +1581,7 @@ function OthersForm({ allItemOptions }: { allItemOptions: string[] }) {
 }
 
 // ------------- TEMPLATES -------------
-function TemplatesForm({ templates }: { templates: any[] }) {
+function TemplatesForm({ templates }: { templates: Template[] }) {
     const [search, setSearch] = useState('');
     const [categoryFilter, setCategoryFilter] = useState('All');
     const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
@@ -1509,7 +1603,7 @@ function TemplatesForm({ templates }: { templates: any[] }) {
         }
         // Show up to 100 items for performance
         return results.slice(0, 100);
-    }, [search, categoryFilter]);
+    }, [search, categoryFilter, templates]);
 
     const handleCopy = (e: React.MouseEvent, text: string, idx: number) => {
         e.stopPropagation();
@@ -1532,25 +1626,25 @@ function TemplatesForm({ templates }: { templates: any[] }) {
                         value={search}
                         onChange={e => setSearch(e.target.value)}
                         placeholder="Search by number, name, or content (e.g. ATM 202, Family)..."
-                        className="flex-1 bg-slate-100 border border-slate-400 rounded-xl p-4 text-slate-900 font-mono focus:outline-none focus:border-sky-500 shadow-lg text-lg placeholder:text-slate-400"
+                        className="flex-1 bg-neutral-100 border border-neutral-400 rounded-xl p-4 text-neutral-900 font-mono focus:outline-none focus:border-brand-500 shadow-lg text-lg placeholder:text-neutral-400"
                     />
                     <div className="relative shrink-0">
                         <select
                             value={categoryFilter}
                             onChange={e => setCategoryFilter(e.target.value)}
-                            className="w-full md:w-auto appearance-none bg-slate-100 border border-slate-400 rounded-xl p-4 pr-10 text-sky-400 font-mono focus:outline-none focus:border-sky-500 shadow-lg text-lg outline-none cursor-pointer"
+                            className="w-full md:w-auto appearance-none bg-neutral-100 border border-neutral-400 rounded-xl p-4 pr-10 text-brand-400 font-mono focus:outline-none focus:border-brand-500 shadow-lg text-lg outline-none cursor-pointer"
                         >
                             <option value="All">All Categories</option>
                             {uniqueCategories.map(cat => (
                                 <option key={cat} value={cat}>{cat}</option>
                             ))}
                         </select>
-                        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-sky-500">
+                        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-brand-500">
                             <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z" /></svg>
                         </div>
                     </div>
                 </div>
-                <span className="text-xs text-slate-600 tracking-wide uppercase px-2 font-bold select-none">Showing {filtered.length} results limit 100</span>
+                <span className="text-xs text-neutral-600 tracking-wide uppercase px-2 font-bold select-none">Showing {filtered.length} results limit 100</span>
             </div>
 
             <div className="block space-y-3 mt-2 h-[calc(100vh-380px)] overflow-y-auto custom-scrollbar pr-2 pb-4">
@@ -1562,13 +1656,13 @@ function TemplatesForm({ templates }: { templates: any[] }) {
                     const isExpired = tmpl.expires !== null && tmpl.expires < todayTime;
 
                     return (
-                        <div key={idx} className="flex flex-col bg-slate-50/60 border border-slate-400 rounded-xl overflow-hidden shadow-md group transition-all duration-300">
-                            <div onClick={() => setExpandedIdx(expandedIdx === idx ? null : idx)} className={`flex justify-between items-center p-4 cursor-pointer hover:bg-slate-200/80 transition-colors ${expandedIdx === idx ? 'bg-slate-200/50 border-b border-slate-300/80' : ''}`}>
+                        <div key={idx} className="flex flex-col bg-neutral-50/60 border border-neutral-400 rounded-xl overflow-hidden shadow-md group transition-all duration-300">
+                            <div onClick={() => setExpandedIdx(expandedIdx === idx ? null : idx)} className={`flex justify-between items-center p-4 cursor-pointer hover:bg-neutral-200/80 transition-colors ${expandedIdx === idx ? 'bg-neutral-200/50 border-b border-neutral-300/80' : ''}`}>
                                 <div className="flex items-center gap-3">
-                                    <div className={`transform transition-transform duration-300 text-slate-600 group-hover:text-sky-500 ${expandedIdx === idx ? 'rotate-180' : ''}`}>
+                                    <div className={`transform transition-transform duration-300 text-neutral-600 group-hover:text-brand-500 ${expandedIdx === idx ? 'rotate-180' : ''}`}>
                                         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
                                     </div>
-                                    <h3 className={`font-bold text-sm tracking-wide leading-snug transition-colors ${expandedIdx === idx ? 'text-sky-400' : 'text-slate-700 group-hover:text-sky-400'}`}>{tmpl.name}</h3>
+                                    <h3 className={`font-bold text-sm tracking-wide leading-snug transition-colors ${expandedIdx === idx ? 'text-brand-400' : 'text-neutral-700 group-hover:text-brand-400'}`}>{tmpl.name}</h3>
                                 </div>
                                 <div className="flex flex-wrap justify-end gap-2 shrink-0">
                                     {(isExpired || isExpiringToday) && (
@@ -1579,20 +1673,20 @@ function TemplatesForm({ templates }: { templates: any[] }) {
                                     {tmpl.type && (
                                         <span className={`text-[10px] px-2 py-1 rounded border uppercase tracking-widest shadow-sm whitespace-nowrap ${tmpl.type.toLowerCase().includes('service') ? 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30' :
                                             tmpl.type.toLowerCase().includes('discount') ? 'bg-red-500/20 text-red-400 border-red-500/30' :
-                                                'bg-slate-200 text-slate-700 border-slate-400'
+                                                'bg-neutral-200 text-neutral-700 border-neutral-400'
                                             }`}>{tmpl.type}</span>
                                     )}
                                     <span className={`text-[10px] px-2 py-1 rounded border uppercase tracking-widest shadow-sm whitespace-nowrap ${tmpl.adCategory.toLowerCase().includes('work') ? 'bg-zinc-500/30 text-zinc-300 border-zinc-400/50' :
                                         tmpl.adCategory.toLowerCase().includes('others') ? 'bg-zinc-800/50 text-zinc-300 border-zinc-500' :
-                                            'bg-sky-900/30 text-sky-300 border-sky-800/50'
+                                            'bg-brand-900/30 text-brand-300 border-brand-800/50'
                                         }`}>{tmpl.adCategory}</span>
                                 </div>
                             </div>
 
                             <div className={`transition-all duration-300 ease-in-out overflow-hidden ${expandedIdx === idx ? 'max-h-96 opacity-100 p-5 bg-white shadow-sm' : 'max-h-0 opacity-0 px-5 pt-0 pb-0'}`}>
-                                <p className="text-slate-700 text-[15px] leading-relaxed mb-6 font-medium break-words whitespace-pre-wrap">"{tmpl.content}"</p>
-                                <div className="flex justify-end border-t border-slate-400 pt-4">
-                                    <button onClick={(e) => handleCopy(e, tmpl.content, idx)} className={`px-5 py-2 rounded text-xs font-bold font-mono transition-all ${copiedIdx === idx ? 'bg-sky-500 text-zinc-900 shadow-[0_0_15px_rgba(34,197,94,0.5)] scale-105' : 'bg-sky-500/10 text-sky-400 hover:bg-sky-500 hover:text-zinc-900 shadow-sm border border-sky-500/30 hover:border-sky-500'}`}>
+                                <p className="text-neutral-700 text-[15px] leading-relaxed mb-6 font-medium break-words whitespace-pre-wrap">&quot;{tmpl.content}&quot;</p>
+                                <div className="flex justify-end border-t border-neutral-400 pt-4">
+                                    <button onClick={(e) => handleCopy(e, tmpl.content, idx)} className={`px-5 py-2 rounded text-xs font-bold font-mono transition-all ${copiedIdx === idx ? 'bg-brand-500 text-white shadow-sm scale-105' : 'bg-brand-500/10 text-brand-400 hover:bg-brand-500 hover:text-white shadow-sm border border-brand-500/30 hover:border-brand-500'}`}>
                                         {copiedIdx === idx ? 'COPIED TO CLIPBOARD!' : 'COPY TEMPLATE'}
                                     </button>
                                 </div>
@@ -1601,7 +1695,7 @@ function TemplatesForm({ templates }: { templates: any[] }) {
                     );
                 })}
                 {filtered.length === 0 && (
-                    <div className="col-span-full text-center p-12 text-slate-600 font-mono bg-white shadow-sm rounded-xl border border-dashed border-slate-400">
+                    <div className="col-span-full text-center p-12 text-neutral-600 font-mono bg-white shadow-sm rounded-xl border border-dashed border-neutral-400">
                         No templates found matching your search.
                     </div>
                 )}
@@ -1611,17 +1705,16 @@ function TemplatesForm({ templates }: { templates: any[] }) {
 }
 
 // ------------- MANAGER -------------
-function ManagerForm({ data: managerSourceData }: { data: any }) {
+function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
     // Extreme safety: normalize input to a Record of arrays
     const isLegacyArray = Array.isArray(managerSourceData);
     const isObject = managerSourceData !== null && typeof managerSourceData === 'object' && !isLegacyArray;
-    const normalizedManagerData: Record<string, any[]> = {};
+    const normalizedManagerData: Record<string, ManagerService[]> = {};
 
     if (isLegacyArray) {
         normalizedManagerData["Available Services"] = managerSourceData;
     } else if (isObject) {
-        Object.keys(managerSourceData).forEach(key => {
-            const val = managerSourceData[key];
+        Object.entries(managerSourceData).forEach(([key, val]) => {
             if (Array.isArray(val)) normalizedManagerData[key] = val;
         });
     }
@@ -1665,7 +1758,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
 
     const currentCategoryServices = Array.isArray(normalizedManagerData[managerActiveCategory]) ? normalizedManagerData[managerActiveCategory] : [];
 
-    const addManagerService = (service: any, cat: string) => {
+    const addManagerService = (service: ManagerService, cat: string) => {
         setManagerCart(prev => {
             const existing = prev.find(s => s.name === service.name && s.category === cat);
             if (existing) {
@@ -1698,21 +1791,13 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
         return basePrice * s.qty;
     };
 
-    const managerSubtotal = useMemo(() => {
-        let sub = 0;
-        if (Array.isArray(managerCart)) {
-            managerCart.forEach(item => {
-                sub += getServiceSubtotal(item);
-            });
-        }
-        return sub;
-    }, [managerCart, freeCnnSlots]);
+    const managerSubtotal = managerCart.reduce((sum, item) => sum + getServiceSubtotal(item), 0);
 
     const managerTax = managerSubtotal * 0.03;
     const managerTotal = managerSubtotal + managerTax;
 
     const formatManagerPrice = (val: number) => {
-        let str = Math.round(val).toString();
+        const str = Math.round(val).toString();
         let res = '';
         for (let i = str.length - 1, j = 0; i >= 0; i--, j++) {
             if (j > 0 && j % 3 === 0) res = '.' + res;
@@ -1733,12 +1818,12 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
     return (
         <div className="flex flex-col gap-6 animate-in fade-in duration-300">
             {/* Header */}
-            <div className="bg-white border border-slate-300 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
+            <div className="bg-white border border-neutral-300 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
                 <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center text-sky-600 text-xl shadow-inner shrink-0">💼</div>
+                    <div className="w-10 h-10 bg-brand-100 rounded-xl flex items-center justify-center text-brand-600 text-xl shadow-inner shrink-0">💼</div>
                     <div>
-                        <h2 className="text-sm font-black text-slate-800 uppercase tracking-tight">Manager Dashboard</h2>
-                        <p className="text-[10px] font-mono text-slate-500">Service management & Tax calculation</p>
+                        <h2 className="text-sm font-black text-neutral-800 uppercase tracking-tight">Manager Dashboard</h2>
+                        <p className="text-[10px] font-mono text-neutral-500">Service management & Tax calculation</p>
                     </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
@@ -1806,7 +1891,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {/* Left: Services */}
                 <div className="flex flex-col gap-3">
-                    <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest px-1">Available Services</h3>
+                    <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-widest px-1">Available Services</h3>
 
                     {managerCategories.length > 0 && (
                         <div className="flex overflow-x-auto gap-2 pb-2 custom-scrollbar">
@@ -1814,7 +1899,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                                 <button
                                     key={cat}
                                     onClick={() => setManagerActiveCategory(cat)}
-                                    className={`px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider whitespace-nowrap transition-all border shadow-sm ${managerActiveCategory === cat ? 'bg-sky-500 text-white border-sky-600 shadow-sky-200' : 'bg-white text-slate-500 border-slate-200 hover:border-sky-300 hover:text-sky-500'}`}
+                                    className={`px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider whitespace-nowrap transition-all border shadow-sm ${managerActiveCategory === cat ? 'bg-brand-500 text-white border-brand-600 shadow-brand-200' : 'bg-white text-neutral-500 border-neutral-200 hover:border-brand-300 hover:text-brand-500'}`}
                                 >
                                     {formatCategory(cat)}
                                 </button>
@@ -1824,14 +1909,14 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
 
                     <div className="grid grid-cols-1 gap-2 max-h-[400px] overflow-y-auto pr-1 custom-scrollbar">
                         {currentCategoryServices.map((service, i) => (
-                            <button key={i} onClick={() => addManagerService(service, managerActiveCategory)} className="flex items-center justify-between p-4 bg-white border border-slate-300 rounded-2xl hover:border-sky-400 hover:shadow-lg hover:-translate-y-0.5 transition-all text-left group">
+                            <button key={i} onClick={() => addManagerService(service, managerActiveCategory)} className="flex items-center justify-between p-4 bg-white border border-neutral-300 rounded-2xl hover:border-brand-400 hover:shadow-lg hover:-translate-y-0.5 transition-all text-left group">
                                 <div className="flex flex-col gap-0.5">
-                                    <span className="text-sm font-bold text-slate-700 group-hover:text-sky-500 transition-colors">{service.name}</span>
+                                    <span className="text-sm font-bold text-neutral-700 group-hover:text-brand-500 transition-colors">{service.name}</span>
                                     {(service.name || '').toLowerCase().includes('shoutout') && (service.name || '').toLowerCase().includes('cnn') && ((service.name || '').toLowerCase().includes('organisation') || (managerActiveCategory || '').toLowerCase().includes('organisation')) && (
                                         <span className="text-[9px] font-bold text-amber-500 uppercase tracking-widest bg-amber-50 px-1.5 py-0.5 rounded w-fit mt-1">First {freeCnnSlots} free, then 90k</span>
                                     )}
                                 </div>
-                                <span className="text-xs font-mono font-black bg-slate-100 text-slate-600 px-3 py-1.5 rounded-xl border border-slate-200 group-hover:bg-sky-50 group-hover:text-sky-600 group-hover:border-sky-200 transition-all">{service.price}</span>
+                                <span className="text-xs font-mono font-black bg-neutral-100 text-neutral-600 px-3 py-1.5 rounded-xl border border-neutral-200 group-hover:bg-brand-50 group-hover:text-brand-600 group-hover:border-brand-200 transition-all">{service.price}</span>
                             </button>
                         ))}
                     </div>
@@ -1839,32 +1924,32 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
 
                 {/* Right: Cart */}
                 <div className="flex flex-col gap-3">
-                    <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest px-1">Selected Services</h3>
-                    <div className="flex flex-col gap-2 min-h-[150px] bg-slate-200/30 rounded-3xl border border-dashed border-slate-300 p-5">
+                    <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-widest px-1">Selected Services</h3>
+                    <div className="flex flex-col gap-2 min-h-[150px] bg-neutral-200/30 rounded-3xl border border-dashed border-neutral-300 p-5">
                         {managerCart.map((s, i) => {
                             const itemSub = getServiceSubtotal(s);
                             return (
-                                <div key={i} className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200 shadow-sm animate-in zoom-in-95 duration-200 hover:shadow-md transition-shadow">
+                                <div key={i} className="flex items-center justify-between bg-white p-4 rounded-2xl border border-neutral-200 shadow-sm animate-in zoom-in-95 duration-200 hover:shadow-md transition-shadow">
                                     <div className="flex flex-col gap-0.5 min-w-0">
-                                        <span className="text-xs font-bold text-slate-800 truncate">{s.name}</span>
+                                        <span className="text-xs font-bold text-neutral-800 truncate">{s.name}</span>
                                         <div className="flex items-center gap-2">
-                                            <span className="text-[10px] font-mono text-slate-400">{s.price} each • <span className="text-sky-500 font-bold">{formatCategory(s.category)}</span></span>
+                                            <span className="text-[10px] font-mono text-neutral-400">{s.price} each • <span className="text-brand-500 font-bold">{formatCategory(s.category)}</span></span>
                                             {itemSub === 0 && <span className="text-[9px] font-bold text-emerald-500 uppercase">FREE</span>}
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-4 shrink-0">
-                                        <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 shadow-inner">
-                                            <button onClick={() => updateManagerQty(s.name, s.category, s.qty - 1)} className="w-8 h-8 flex items-center justify-center text-slate-500 hover:bg-white hover:text-sky-500 rounded-lg transition-all font-black">-</button>
-                                            <span className="w-8 text-center text-xs font-black text-slate-800">{s.qty}</span>
-                                            <button onClick={() => updateManagerQty(s.name, s.category, s.qty + 1)} className="w-8 h-8 flex items-center justify-center text-slate-500 hover:bg-white hover:text-sky-500 rounded-lg transition-all font-black">+</button>
+                                        <div className="flex items-center gap-1 bg-neutral-100 rounded-xl p-1 shadow-inner">
+                                            <button onClick={() => updateManagerQty(s.name, s.category, s.qty - 1)} className="w-8 h-8 flex items-center justify-center text-neutral-500 hover:bg-white hover:text-brand-500 rounded-lg transition-all font-black">-</button>
+                                            <span className="w-8 text-center text-xs font-black text-neutral-800">{s.qty}</span>
+                                            <button onClick={() => updateManagerQty(s.name, s.category, s.qty + 1)} className="w-8 h-8 flex items-center justify-center text-neutral-500 hover:bg-white hover:text-brand-500 rounded-lg transition-all font-black">+</button>
                                         </div>
-                                        <button onClick={() => removeManagerService(s.name, s.category)} className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-red-500 transition-colors hover:bg-red-50 rounded-lg">✕</button>
+                                        <button onClick={() => removeManagerService(s.name, s.category)} className="w-8 h-8 flex items-center justify-center text-neutral-300 hover:text-red-500 transition-colors hover:bg-red-50 rounded-lg">✕</button>
                                     </div>
                                 </div>
                             );
                         })}
                         {managerCart.length === 0 && (
-                            <div className="flex-1 flex flex-col items-center justify-center text-slate-400 gap-3 opacity-60">
+                            <div className="flex-1 flex flex-col items-center justify-center text-neutral-400 gap-3 opacity-60">
                                 <span className="text-5xl">🛍️</span>
                                 <p className="text-[10px] font-black uppercase tracking-[0.2em]">Select services to begin</p>
                             </div>
@@ -1872,7 +1957,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                     </div>
 
                     {managerCart.length > 0 && (
-                        <div className="mt-2 bg-[#0d0d12] border border-zinc-800/80 rounded-xl p-5 flex flex-col shadow-lg text-[13px] font-medium text-zinc-400">
+                        <div className="mt-2 bg-[#160f12] border border-zinc-800/80 rounded-xl p-5 flex flex-col shadow-lg text-[13px] font-medium text-zinc-400">
                             <div className="flex justify-between items-center py-2">
                                 <span>Subtotal</span>
                                 <span>{formatManagerPrice(managerSubtotal)}</span>
@@ -1893,9 +1978,9 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
 
             {/* Sub-tabs: Order / Invoice / Contract */}
             <div className="flex flex-col gap-4">
-                <div className="flex gap-1 bg-slate-100 p-1 rounded-xl border border-slate-300">
+                <div className="flex gap-1 bg-neutral-100 p-1 rounded-xl border border-neutral-300">
                     {(['order', 'invoice', 'contract'] as const).map(tab => (
-                        <button key={tab} onClick={() => setManagerSubTab(tab)} className={`flex-1 py-2.5 rounded-lg text-xs font-black uppercase tracking-widest transition-all ${managerSubTab === tab ? 'bg-white text-slate-800 shadow-md' : 'text-slate-500 hover:text-slate-700 hover:bg-white/50'}`}>
+                        <button key={tab} onClick={() => setManagerSubTab(tab)} className={`flex-1 py-2.5 rounded-lg text-xs font-black uppercase tracking-widest transition-all ${managerSubTab === tab ? 'bg-white text-neutral-800 shadow-md' : 'text-neutral-500 hover:text-neutral-700 hover:bg-white/50'}`}>
                             {tab === 'order' ? '📋 Order' : tab === 'invoice' ? '🧾 Invoice' : '📄 Contract'}
                         </button>
                     ))}
@@ -1936,7 +2021,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                                         URL.revokeObjectURL(url);
                                     } catch (e) { alert('Failed to generate PDF: ' + (e as Error).message); }
                                 }}
-                                className="bg-sky-500 hover:bg-sky-400 text-white px-4 py-2 rounded-lg font-bold shadow-lg transition-all flex items-center gap-2"
+                                className="bg-brand-500 hover:bg-brand-400 text-white px-4 py-2 rounded-lg font-bold shadow-lg transition-all flex items-center gap-2"
                             >
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                                 Download PDF
@@ -1970,7 +2055,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                                 {/* Invoice Header */}
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', padding: '30px 30px 15px 30px' }}>
                                     <div>
-                                        <img src="/logo.png" alt="LifeInvader" style={{ height: '70px', objectFit: 'contain' }} />
+                                        <Image src="/logo.png" alt="LifeInvader" width={955} height={358} style={{ height: '70px', width: 'auto', objectFit: 'contain' }} />
                                     </div>
                                     <div style={{ textAlign: 'right', fontWeight: 'bold', fontSize: '13px', lineHeight: '1.7' }}>
                                         <div>LifeInvader</div>
@@ -2055,7 +2140,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                     </div>
                 )}
                 {managerSubTab === 'invoice' && managerCart.length === 0 && (
-                    <div className="flex flex-col items-center justify-center py-16 text-slate-400 gap-3">
+                    <div className="flex flex-col items-center justify-center py-16 text-neutral-400 gap-3">
                         <span className="text-5xl">🧾</span>
                         <p className="text-xs font-bold uppercase tracking-widest">Add services to generate invoice</p>
                     </div>
@@ -2090,7 +2175,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                                         URL.revokeObjectURL(url);
                                     } catch (e) { alert('Failed to generate PDF: ' + (e as Error).message); }
                                 }}
-                                className="bg-sky-500 hover:bg-sky-400 text-white px-4 py-2 rounded-lg font-bold shadow-lg transition-all flex items-center gap-2"
+                                className="bg-brand-500 hover:bg-brand-400 text-white px-4 py-2 rounded-lg font-bold shadow-lg transition-all flex items-center gap-2"
                             >
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
                                 Download PDF
@@ -2185,12 +2270,12 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                                 <p style={{ marginBottom: '40px' }}><strong>IN WITNESS WHERE OF</strong> the parties have duly affixed their signatures under hand and seal on the {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' }).replace(/^(\d+)/, (_, d) => { const n = parseInt(d); const s = ['th', 'st', 'nd', 'rd']; const v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); })}.</p>
                                 <div style={{ textAlign: 'right', marginTop: '40px' }}>
                                     <div style={{ marginBottom: '20px' }}>
-                                        <span style={{ textDecoration: 'underline', fontSize: '24px', fontFamily: 'Dancing Script, cursive', marginRight: '5px' }}>{customerName || 'Client Name Goes Here'}</span>
+                                        <span style={{ textDecoration: 'underline', fontSize: '24px', fontFamily: 'var(--font-dancing-script), cursive', marginRight: '5px' }}>{customerName || 'Client Name Goes Here'}</span>
                                         <span>(Client)</span>
                                     </div>
                                     <div style={{ fontSize: '15px' }}>LifeInvader</div>
                                     <div>
-                                        <span style={{ fontSize: '24px', fontFamily: 'Dancing Script, cursive', marginRight: '5px' }}>{employeeName || 'A Name Goes Here'}</span>
+                                        <span style={{ fontSize: '24px', fontFamily: 'var(--font-dancing-script), cursive', marginRight: '5px' }}>{employeeName || 'A Name Goes Here'}</span>
 
                                     </div>
                                 </div>
@@ -2199,7 +2284,7 @@ function ManagerForm({ data: managerSourceData }: { data: any }) {
                     </div>
                 )}
                 {managerSubTab === 'contract' && managerCart.length === 0 && (
-                    <div className="flex flex-col items-center justify-center py-16 text-slate-400 gap-3">
+                    <div className="flex flex-col items-center justify-center py-16 text-neutral-400 gap-3">
                         <span className="text-5xl">📄</span>
                         <p className="text-xs font-bold uppercase tracking-widest">Add services to generate contract</p>
                     </div>
@@ -2296,16 +2381,16 @@ function RejectionsForm() {
 
     return (
         <div className="flex flex-col gap-4 animate-in fade-in duration-300">
-            <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rejection reasons & illegal items..." className="w-full bg-white border border-slate-400 p-3 rounded-xl text-slate-900 outline-none focus:border-sky-500 font-mono" />
+            <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search rejection reasons & illegal items..." className="w-full bg-white border border-neutral-400 p-3 rounded-xl text-neutral-900 outline-none focus:border-brand-500 font-mono" />
 
             {/* Quick Rejection Reasons */}
             <div className="grid grid-cols-1 gap-2 max-h-[300px] overflow-y-auto pr-1">
                 {filtered.map((r, i) => (
-                    <button key={i} onClick={() => handleCopy(r, i)} className={`text-left p-3 rounded-lg border transition-all text-sm ${copiedIdx === i ? 'bg-green-50 border-green-400 text-green-700' : 'bg-white border-slate-300 hover:border-sky-400 hover:bg-sky-50 text-slate-800'}`}>
+                    <button key={i} onClick={() => handleCopy(r, i)} className={`text-left p-3 rounded-lg border transition-all text-sm ${copiedIdx === i ? 'bg-green-50 border-green-400 text-green-700' : 'bg-white border-neutral-300 hover:border-brand-400 hover:bg-brand-50 text-neutral-800'}`}>
                         {copiedIdx === i ? '✓ Copied!' : r}
                     </button>
                 ))}
-                {filtered.length === 0 && <p className="text-slate-500 text-center py-4 font-mono text-sm">No rejections found.</p>}
+                {filtered.length === 0 && <p className="text-neutral-500 text-center py-4 font-mono text-sm">No rejections found.</p>}
             </div>
 
             {/* Blacklisted Items */}
@@ -2318,11 +2403,11 @@ function RejectionsForm() {
                     <div className="divide-y divide-red-100 max-h-[300px] overflow-y-auto">
                         {filteredBlack.map((b, i) => (
                             <div key={i} className="flex items-center justify-between px-4 py-2.5 hover:bg-red-50/50 transition-colors">
-                                <span className="text-sm text-slate-800 flex-1">{b.item}</span>
+                                <span className="text-sm text-neutral-800 flex-1">{b.item}</span>
                                 <span className="text-[10px] font-bold text-red-600 bg-red-100 px-2 py-0.5 rounded-full shrink-0 ml-2">{b.duration}</span>
                             </div>
                         ))}
-                        {filteredBlack.length === 0 && <p className="text-slate-400 text-center py-4 text-sm font-mono">No matches</p>}
+                        {filteredBlack.length === 0 && <p className="text-neutral-400 text-center py-4 text-sm font-mono">No matches</p>}
                     </div>
                 )}
             </div>
@@ -2336,9 +2421,9 @@ function RejectionsForm() {
                 {showRejectedOnly && (
                     <div className="divide-y divide-amber-100 max-h-[300px] overflow-y-auto">
                         {filteredRejOnly.map((r, i) => (
-                            <div key={i} className="px-4 py-2.5 text-sm text-slate-800 hover:bg-amber-50/50 transition-colors">{r}</div>
+                            <div key={i} className="px-4 py-2.5 text-sm text-neutral-800 hover:bg-amber-50/50 transition-colors">{r}</div>
                         ))}
-                        {filteredRejOnly.length === 0 && <p className="text-slate-400 text-center py-4 text-sm font-mono">No matches</p>}
+                        {filteredRejOnly.length === 0 && <p className="text-neutral-400 text-center py-4 text-sm font-mono">No matches</p>}
                     </div>
                 )}
             </div>
@@ -2371,7 +2456,7 @@ function LoginScreen({ onLogin, onSwitchToRegister }: { onLogin: (token: string,
     const [pin, setPin] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
-    const inputRefs = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
+    const inputRefs = useMemo(() => Array.from({ length: 4 }, () => createRef<HTMLInputElement>()), []);
 
     const handleDigit = (index: number, value: string) => {
         if (!/^\d?$/.test(value)) return;
@@ -2401,38 +2486,38 @@ function LoginScreen({ onLogin, onSwitchToRegister }: { onLogin: (token: string,
             localStorage.setItem('authName', data.name);
             localStorage.setItem('authRole', data.role);
             onLogin(data.token, data.name, data.role, data.suspended, data.suspendReason);
-        } catch (e: any) {
-            if (e.message?.includes('fetch')) setError('Auth server is offline. Please try again later.');
-            else setError(e.message || 'Login failed');
+        } catch (e: unknown) {
+            if (errorMessage(e)?.includes('fetch')) setError('Auth server is offline. Please try again later.');
+            else setError(errorMessage(e) || 'Login failed');
         }
         setLoading(false);
     };
 
-    useEffect(() => { inputRefs[0].current?.focus(); }, []);
+    useEffect(() => { inputRefs[0].current?.focus(); }, [inputRefs]);
 
     return (
-        <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="min-h-screen bg-neutral-100 flex items-center justify-center p-4">
             <div className="w-full max-w-sm">
                 <div className="text-center mb-8">
-                    <h1 className="text-4xl font-extrabold bg-gradient-to-r from-sky-400 to-teal-500 bg-clip-text text-transparent">LifeInvaider</h1>
-                    <p className="text-slate-500 mt-2 font-mono text-xs tracking-[0.3em] uppercase">Authentication Required</p>
+                    <h1 className="text-4xl font-extrabold text-brand-500">LifeInvaider</h1>
+                    <p className="text-neutral-500 mt-2 font-mono text-xs tracking-[0.3em] uppercase">Authentication Required</p>
                 </div>
-                <div className="bg-white border border-slate-300 rounded-2xl p-8 shadow-2xl">
-                    <p className="text-slate-500 text-sm text-center mb-6 font-mono">Enter your 4-digit PIN</p>
+                <div className="bg-white border border-neutral-300 rounded-2xl p-8 shadow-2xl">
+                    <p className="text-neutral-500 text-sm text-center mb-6 font-mono">Enter your 4-digit PIN</p>
                     <div className="flex justify-center gap-3 mb-6">
                         {[0, 1, 2, 3].map(i => (
                             <input key={i} ref={inputRefs[i]} type="password" inputMode="numeric" maxLength={1} value={pin[i] || ''} onChange={e => handleDigit(i, e.target.value)} onKeyDown={e => handleKeyDown(i, e)}
-                                className="w-14 h-16 text-center text-2xl font-bold bg-slate-100 border-2 border-slate-300 rounded-xl text-slate-800 outline-none focus:border-sky-400 focus:shadow-[0_0_15px_rgba(56,189,248,0.2)] transition-all" />
+                                className="w-14 h-16 text-center text-2xl font-bold bg-neutral-100 border-2 border-neutral-300 rounded-xl text-neutral-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-400/30 transition-all" />
                         ))}
                     </div>
                     {error && <p className="text-red-500 text-xs text-center mb-4 font-mono animate-in fade-in">{error}</p>}
                     <button onClick={handleSubmit} disabled={loading || pin.length !== 4}
-                        className="w-full bg-gradient-to-r from-sky-500 to-teal-500 hover:from-sky-400 hover:to-teal-400 text-white font-bold py-3 rounded-xl uppercase tracking-widest transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-lg shadow-sky-500/20">
+                        className="w-full bg-gradient-to-r from-brand-500 to-brand-500 hover:from-brand-400 hover:to-brand-400 text-white font-bold py-3 rounded-xl uppercase tracking-widest transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-lg shadow-brand-500/20">
                         {loading ? 'Authenticating...' : 'Login'}
                     </button>
                     <div className="mt-6 text-center">
-                        <button onClick={onSwitchToRegister} className="text-sky-500 hover:text-sky-600 text-xs font-mono tracking-wider transition-colors">
-                            Don't have access? → Request Access
+                        <button onClick={onSwitchToRegister} className="text-brand-500 hover:text-brand-600 text-xs font-mono tracking-wider transition-colors">
+                            Don&apos;t have access? → Request Access
                         </button>
                     </div>
                 </div>
@@ -2459,48 +2544,48 @@ function RegisterScreen({ onBack }: { onBack: () => void }) {
             if (!res.ok) throw new Error(data.error || 'Registration failed');
             setSuccess(true);
             setMsg(data.message || 'Request sent!');
-        } catch (e: any) {
-            if (e.message?.includes('fetch')) setMsg('Auth server is offline. Please try again later.');
-            else setMsg(e.message || 'Registration failed');
+        } catch (e: unknown) {
+            if (errorMessage(e)?.includes('fetch')) setMsg('Auth server is offline. Please try again later.');
+            else setMsg(errorMessage(e) || 'Registration failed');
         }
         setLoading(false);
     };
 
     return (
-        <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="min-h-screen bg-neutral-100 flex items-center justify-center p-4">
             <div className="w-full max-w-sm">
                 <div className="text-center mb-8">
-                    <h1 className="text-4xl font-extrabold bg-gradient-to-r from-sky-400 to-teal-500 bg-clip-text text-transparent">LifeInvaider</h1>
-                    <p className="text-slate-500 mt-2 font-mono text-xs tracking-[0.3em] uppercase">Request Access</p>
+                    <h1 className="text-4xl font-extrabold text-brand-500">LifeInvaider</h1>
+                    <p className="text-neutral-500 mt-2 font-mono text-xs tracking-[0.3em] uppercase">Request Access</p>
                 </div>
-                <div className="bg-white border border-slate-300 rounded-2xl p-8 shadow-2xl">
+                <div className="bg-white border border-neutral-300 rounded-2xl p-8 shadow-2xl">
                     {success ? (
                         <div className="text-center animate-in fade-in">
                             <div className="text-5xl mb-4">✅</div>
                             <p className="text-green-600 font-mono text-sm mb-6">{msg}</p>
-                            <button onClick={onBack} className="text-sky-500 hover:text-sky-600 text-xs font-mono tracking-wider">← Back to Login</button>
+                            <button onClick={onBack} className="text-brand-500 hover:text-brand-600 text-xs font-mono tracking-wider">← Back to Login</button>
                         </div>
                     ) : (
                         <>
                             <div className="flex flex-col gap-4 mb-6">
                                 <div>
-                                    <label className="text-xs font-bold text-slate-500 uppercase mb-1.5 block tracking-wider">Discord Username</label>
+                                    <label className="text-xs font-bold text-neutral-500 uppercase mb-1.5 block tracking-wider">Discord Username</label>
                                     <input type="text" value={discord} onChange={e => setDiscord(e.target.value)} placeholder="e.g. galaxy338"
-                                        className="w-full bg-slate-100 border border-slate-300 p-3 rounded-xl text-slate-800 outline-none focus:border-sky-400 font-mono text-sm" />
+                                        className="w-full bg-neutral-100 border border-neutral-300 p-3 rounded-xl text-neutral-800 outline-none focus:border-brand-400 font-mono text-sm" />
                                 </div>
                                 <div>
-                                    <label className="text-xs font-bold text-slate-500 uppercase mb-1.5 block tracking-wider">How did you find this site?</label>
+                                    <label className="text-xs font-bold text-neutral-500 uppercase mb-1.5 block tracking-wider">How did you find this site?</label>
                                     <input type="text" value={howFound} onChange={e => setHowFound(e.target.value)} placeholder="e.g. From a friend"
-                                        className="w-full bg-slate-100 border border-slate-300 p-3 rounded-xl text-slate-800 outline-none focus:border-sky-400 font-mono text-sm" />
+                                        className="w-full bg-neutral-100 border border-neutral-300 p-3 rounded-xl text-neutral-800 outline-none focus:border-brand-400 font-mono text-sm" />
                                 </div>
                             </div>
                             {msg && <p className="text-red-500 text-xs text-center mb-4 font-mono animate-in fade-in">{msg}</p>}
                             <button onClick={handleSubmit} disabled={loading}
-                                className="w-full bg-gradient-to-r from-sky-500 to-teal-500 hover:from-sky-400 hover:to-teal-400 text-white font-bold py-3 rounded-xl uppercase tracking-widest transition-all disabled:opacity-40 shadow-lg shadow-sky-500/20">
+                                className="w-full bg-gradient-to-r from-brand-500 to-brand-500 hover:from-brand-400 hover:to-brand-400 text-white font-bold py-3 rounded-xl uppercase tracking-widest transition-all disabled:opacity-40 shadow-lg shadow-brand-500/20">
                                 {loading ? 'Sending...' : 'Request Access'}
                             </button>
                             <div className="mt-6 text-center">
-                                <button onClick={onBack} className="text-slate-400 hover:text-slate-600 text-xs font-mono tracking-wider transition-colors">← Back to Login</button>
+                                <button onClick={onBack} className="text-neutral-400 hover:text-neutral-600 text-xs font-mono tracking-wider transition-colors">← Back to Login</button>
                             </div>
                         </>
                     )}
@@ -2511,9 +2596,21 @@ function RegisterScreen({ onBack }: { onBack: () => void }) {
 }
 
 // ------------- MAIN APP -------------
+// Status and chat updates should not re-render the active ad editor.
+const MemoCarForm = memo(CarForm);
+const MemoItemsClothingForm = memo(ItemsClothingForm);
+const MemoHouseForm = memo(HouseForm);
+const MemoBusinessForm = memo(BusinessForm);
+const MemoWorkForm = memo(WorkForm);
+const MemoDatingForm = memo(DatingForm);
+const MemoOthersForm = memo(OthersForm);
+const MemoTemplatesForm = memo(TemplatesForm);
+const MemoRejectionsForm = memo(RejectionsForm);
+const MemoManagerForm = memo(ManagerForm);
+
 export default function App() {
     const [clientStartTime] = useState(Date.now());
-    const [activeSessions, setActiveSessions] = useState<any[]>([]);
+    const [activeSessions, setActiveSessions] = useState<ActiveSession[]>([]);
     const [sessionsLoading, setSessionsLoading] = useState(false);
     const [reloadInFlight, setReloadInFlight] = useState(false);
 
@@ -2543,6 +2640,7 @@ export default function App() {
     const [serverPing, setServerPing] = useState<number | null>(null);
     const [serverOnline, setServerOnline] = useState(true);
     const [syncCd, setSyncCd] = useState(0); // Cooldown in seconds
+    const syncCooldownUntil = useRef(0);
     const [logoutWarning, setLogoutWarning] = useState<string | null>(null);
     const [versionMismatch, setVersionMismatch] = useState<string | null>(null); // null = ok, string = error message
     const [maintenanceMode, setMaintenanceMode] = useState(false);
@@ -2560,29 +2658,28 @@ export default function App() {
     const [reportSaving, setReportSaving] = useState(false);
     const [reportStatus, setReportStatus] = useState('');
 
-    const [parsedData, setParsedData] = useState<any>(null);
-    const [managerData, setManagerData] = useState<Record<string, any>>({});
+    const [parsedData, setParsedData] = useState<ParsedData | null>(null);
+    const [managerData, setManagerData] = useState<ManagerData>({});
     const [templateData, setTemplateData] = useState<Record<string, unknown>>({});
-    const [policyData, setPolicyData] = useState<any>(null);
-    const [itemsData, setItemsData] = useState<any>(null);
+    const [policyData, setPolicyData] = useState<Record<string, string> | null>(null);
+    const [, setItemsData] = useState<Record<string, unknown> | null>(null);
 
     // Notes panel
     const [notesOpen, setNotesOpen] = useState(false);
     const [notesContent, setNotesContent] = useState('');
     const [notesSaving, setNotesSaving] = useState(false);
     const [notesLoaded, setNotesLoaded] = useState(false);
-    const notesSaveTimer = useRef<any>(null);
+    const notesSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Chat/Messaging
     const [chatOpen, setChatOpen] = useState(false);
-    const [chatMessages, setChatMessages] = useState<any[]>([]);
+    const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
     const [chatInput, setChatInput] = useState('');
     const [chatUnread, setChatUnread] = useState(0);
     const [chatSending, setChatSending] = useState(false);
     // Admin chat
-    const [chatUsers, setChatUsers] = useState<any[]>([]);
+    const [chatUsers, setChatUsers] = useState<ChatUser[]>([]);
     const [chatSelectedUser, setChatSelectedUser] = useState<string | null>(null);
-    const chatPollRef = useRef<any>(null);
     const chatEndRef = useRef<HTMLDivElement>(null);
 
     // Preferences
@@ -2593,6 +2690,21 @@ export default function App() {
 
     // Offline detection
     const [isOffline, setIsOffline] = useState(false);
+    useEffect(() => {
+        const updateActivity = () => {
+            document.documentElement.dataset.appActive = String(document.visibilityState === 'visible' && document.hasFocus());
+        };
+        updateActivity();
+        document.addEventListener('visibilitychange', updateActivity);
+        window.addEventListener('focus', updateActivity);
+        window.addEventListener('blur', updateActivity);
+        return () => {
+            document.removeEventListener('visibilitychange', updateActivity);
+            window.removeEventListener('focus', updateActivity);
+            window.removeEventListener('blur', updateActivity);
+            delete document.documentElement.dataset.appActive;
+        };
+    }, []);
     useEffect(() => {
         setIsOffline(!navigator.onLine);
         const goOffline = () => setIsOffline(true);
@@ -2608,48 +2720,42 @@ export default function App() {
         if (stored === 'accepted' || stored === 'rejected') setCookieConsent(stored);
     }, []);
 
-    // Chat polling
-    useEffect(() => {
-        if (authState !== 'authenticated') return;
-
-        const poll = async () => {
-            try {
-                if (userRole === 'admin') {
-                    // Admin: poll user list for unread counts
-                    const r = await authFetch('/messages/users');
-                    const d = await r.json();
-                    if (d.users) {
-                        setChatUsers(d.users);
-                        const total = d.users.reduce((sum: number, u: any) => sum + u.unread, 0);
-                        setChatUnread(total);
-                    }
-                    // If a user is selected and chat is open, load their thread
-                    if (chatOpen && chatSelectedUser) {
-                        const r2 = await authFetch(`/messages?user=${encodeURIComponent(chatSelectedUser)}`);
-                        const d2 = await r2.json();
-                        if (d2.messages) setChatMessages(d2.messages);
-                    }
-                } else {
-                    // User: poll own messages
-                    const r = await authFetch('/messages');
-                    const d = await r.json();
-                    if (d.messages) {
-                        setChatMessages(d.messages);
-                        if (!chatOpen) {
-                            const unread = d.messages.filter((m: any) => m.to !== 'Admin' && !m.read).length;
-                            setChatUnread(unread);
-                        } else {
-                            setChatUnread(0);
-                        }
+    // Closed chat needs only occasional unread checks. Pause when playing the game.
+    useBrowserPolling(async (signal) => {
+        try {
+            if (userRole === 'admin') {
+                // Admin: poll user list for unread counts
+                const r = await authFetch('/messages/users', { signal });
+                const d = await r.json();
+                if (signal.aborted) return;
+                if (d.users) {
+                    setChatUsers(prev => retainUnchangedRecords(prev, d.users));
+                    const total = d.users.reduce((sum: number, u: ChatUser) => sum + u.unread, 0);
+                    setChatUnread(total);
+                }
+                // If a user is selected and chat is open, load their thread
+                if (chatOpen && chatSelectedUser) {
+                    const r2 = await authFetch(`/messages?user=${encodeURIComponent(chatSelectedUser)}`, { signal });
+                    const d2 = await r2.json();
+                    if (!signal.aborted && d2.messages) setChatMessages(prev => retainUnchangedRecords(prev, d2.messages));
+                }
+            } else {
+                // User: poll own messages
+                const r = await authFetch('/messages', { signal });
+                const d = await r.json();
+                if (signal.aborted) return;
+                if (d.messages) {
+                    setChatMessages(prev => retainUnchangedRecords(prev, d.messages));
+                    if (!chatOpen) {
+                        const unread = d.messages.filter((m: ChatMessage) => m.to !== 'Admin' && !m.read).length;
+                        setChatUnread(unread);
+                    } else {
+                        setChatUnread(0);
                     }
                 }
-            } catch { }
-        };
-
-        poll();
-        chatPollRef.current = setInterval(poll, 5000);
-        return () => clearInterval(chatPollRef.current);
-    }, [authState, chatOpen, chatSelectedUser, userRole]);
+            }
+        } catch { }
+    }, authState === 'authenticated', chatOpen ? 5000 : 30000, 0, `${userRole}:${chatSelectedUser}`);
 
     // Auto-scroll chat to bottom
     useEffect(() => {
@@ -2662,7 +2768,7 @@ export default function App() {
         if (!chatInput.trim() || chatSending) return;
         setChatSending(true);
         try {
-            const body: any = { text: chatInput.trim() };
+            const body: { text: string; to?: string } = { text: chatInput.trim() };
             if (userRole === 'admin' && chatSelectedUser) body.to = chatSelectedUser;
             await authFetch('/messages/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             setChatInput('');
@@ -2704,11 +2810,15 @@ export default function App() {
     };
 
     const carOptions = useMemo(() => parsedData?.cars || [], [parsedData]);
-    const carStateValues = useMemo(() => parsedData?.carStateValues || {}, [parsedData]);
+    const carNameChanges = useMemo(() => parsedData?.carNameChanges || bundledCarNameChanges, [parsedData]);
+    const carStateValues = useMemo(() => Object.fromEntries(Object.entries(parsedData?.carStateValues || {})
+        .map(([name, value]) => [resolveCarName(name, carNameChanges), value])), [parsedData, carNameChanges]);
     const itemOptions = useMemo(() => {
         return (parsedData?.items || []).filter((i: string) => !i.includes('(of type'));
     }, [parsedData]);
     const clothOptions = useMemo(() => parsedData?.clothing || [], [parsedData]);
+    const allItemOptions = useMemo(() => [...itemOptions, ...clothOptions], [itemOptions, clothOptions]);
+    const processedTemplates = useMemo(() => extractAllTemplates(templateData), [templateData]);
 
     const isAdmin = userRole === 'admin';
 
@@ -2750,7 +2860,7 @@ export default function App() {
                         return { key, data };
                     }
                     throw new Error(`Failed to fetch ${key}`);
-                } catch (err: any) {
+                } catch {
                     // Attempt recovery from cache
                     const cached = localStorage.getItem(`cache_${key}`);
                     if (cached) return { key, data: JSON.parse(cached), cached: true };
@@ -2766,8 +2876,8 @@ export default function App() {
                 if (key === 'itemsData') setItemsData(data);
                 if (key === 'managerData') setManagerData(data || {});
             });
-        } catch (e: any) {
-            console.error('Failed to fetch data:', e.message || e);
+        } catch (e: unknown) {
+            console.error('Failed to fetch data:', errorMessage(e));
             // Last ditch effort for parsedData
             const cachedParsed = localStorage.getItem('cache_parsedData');
             if (cachedParsed) setParsedData(JSON.parse(cachedParsed));
@@ -2776,7 +2886,7 @@ export default function App() {
     };
 
     // Session validation and initial data load
-    useEffect(() => {
+    const initializeSession = useEffectEvent(() => {
         const token = localStorage.getItem('authToken');
         console.log('[Auth] Initializing. Token found:', !!token);
         if (!token) {
@@ -2830,132 +2940,130 @@ export default function App() {
                 console.error('[Auth] Server error during validation:', res.status);
                 setServerOnline(false);
             }
-        }).catch((err: any) => {
-            console.error('[Auth] Network error during validation:', err.message || err);
+        }).catch((err: unknown) => {
+            console.error('[Auth] Network error during validation:', errorMessage(err));
             // Server offline? Stay authenticated but mark offline
             setServerOnline(false);
         });
-    }, []);
+    });
 
-    // Countdown for sync cooldown
-    useEffect(() => {
-        if (syncCd <= 0) return;
-        const iv = setInterval(() => setSyncCd(prev => prev - 1), 1000);
-        return () => clearInterval(iv);
-    }, [syncCd]);
+    useEffect(() => { initializeSession(); }, []);
+
+    const updateSyncCooldown = (remaining: number) => {
+        syncCooldownUntil.current = Date.now() + remaining * 1000;
+        setSyncCd(remaining);
+    };
+
+    // Use elapsed time so the cooldown remains accurate after background suspension.
+    useBrowserPolling(async () => {
+        setSyncCd(Math.max(0, Math.ceil((syncCooldownUntil.current - Date.now()) / 1000)));
+    }, authState === 'authenticated' && syncCd > 0, 1000);
 
     // Heartbeat to detect multi-device logout
-    useEffect(() => {
-        if (authState !== 'authenticated') return;
-        const heartbeat = async () => {
-            try {
-                const res = await authFetch('/validate');
-                if (res.status === 401) {
-                    setLogoutWarning("Your session has expired. Please log in again.");
-                    handleLogout();
-                } else {
-                    setServerOnline(true);
-                    try {
-                        const data = await res.json();
-                        setMaintenanceMode(!!data.maintenance);
-                        if (data.alert && data.alert.message) {
-                            setGlobalAlert(prev => {
-                                // Only reset dismissed state if alert changed
-                                if (!prev || prev.ts !== data.alert.ts) setAlertDismissed(false);
-                                return data.alert;
-                            });
-                        } else {
-                            setGlobalAlert(null);
-                        }
-                    } catch { }
-                }
-            } catch {
-                // Network failure: Server is offline, but don't log out
-                setServerOnline(false);
-            }
-        };
-        const iv = setInterval(heartbeat, 5000); // 5 second heartbeat
-        return () => clearInterval(iv);
-    }, [authState]);
-
-    // Live ping and sync status check every 10s
-    useEffect(() => {
-        if (authState !== 'authenticated') return;
-        const checkStatus = async () => {
-            const start = performance.now();
-            try {
-                // Direct ping bypasses the Vercel proxy for accuracy
-                const pingUrl = `${DIRECT_URL}/sync/status`;
-                const res = await fetch(pingUrl, { method: 'GET', mode: 'cors' }).catch(() => authFetch('/sync/status'));
-
-                if (!res.ok) {
-                    throw new Error(`Server status ${res.status}`);
-                }
-
-                const d = await res.json();
-                setServerPing(Math.round(performance.now() - start));
+    useBrowserPolling(async (signal) => {
+        try {
+            const res = await authFetch('/validate', { signal });
+            if (signal.aborted) return;
+            if (res.status === 401) {
+                setLogoutWarning("Your session has expired. Please log in again.");
+                handleLogout();
+            } else if (res.ok) {
                 setServerOnline(true);
-                if (d.remaining !== undefined) setSyncCd(d.remaining);
-                if (d.lastUpdated) {
-                    setLastSyncDate(new Date(d.lastUpdated).toLocaleString(undefined, { timeZoneName: 'short' }));
-                    setLastSyncRaw(d.lastUpdated);
-                }
-
-                // API Version check (only if apiVersion is in response — /sync/status may not have it)
-                if (d.apiVersion !== undefined) {
-                    if (d.apiVersion !== CLIENT_API_VERSION) {
-                        if (d.apiVersion > CLIENT_API_VERSION) {
-                            setVersionMismatch(`Client outdated (v${CLIENT_API_VERSION} vs server v${d.apiVersion}). Please ask admin to check Vercel deployments.`);
-                        } else {
-                            setVersionMismatch(`Server outdated (v${d.apiVersion} vs client v${CLIENT_API_VERSION}). Please ask admin to update the server.`);
-                        }
+                try {
+                    const data = await res.json();
+                    if (signal.aborted) return;
+                    setMaintenanceMode(!!data.maintenance);
+                    if (data.alert && data.alert.message) {
+                        setGlobalAlert(prev => {
+                            // Only reset dismissed state if alert changed
+                            if (!prev || prev.ts !== data.alert.ts) {
+                                setAlertDismissed(false);
+                                return data.alert;
+                            }
+                            return prev;
+                        });
                     } else {
-                        setVersionMismatch(null); // versions match — clear any previous mismatch
+                        setGlobalAlert(null);
                     }
-                }
+                } catch { }
+            } else setServerOnline(false);
+        } catch {
+            // Network failure: Server is offline, but don't log out
+            if (!signal.aborted) setServerOnline(false);
+        }
+    }, authState === 'authenticated', 30000, 5 * 60 * 1000);
 
-                // Global Reload Sync
-                if (d.reloadTimestamp && d.reloadTimestamp > clientStartTime) {
-                    console.warn('[Sync] Server requested global reload...');
-                    setTimeout(() => window.location.reload(), 1000);
-                }
-            } catch (err: any) {
-                console.warn('[Ping] Connection lost:', err.message || err);
-                setServerOnline(false);
-                setServerPing(null);
+    // Refresh immediately when returning to Chrome; otherwise check every minute.
+    useBrowserPolling(async (signal) => {
+        const start = performance.now();
+        try {
+            // Direct ping bypasses the Vercel proxy for accuracy
+            const pingUrl = `${DIRECT_URL}/sync/status`;
+            const res = await fetch(pingUrl, { method: 'GET', mode: 'cors', signal }).catch((err) => {
+                if (signal.aborted) throw err;
+                return authFetch('/sync/status', { signal });
+            });
+
+            if (!res.ok) {
+                throw new Error(`Server status ${res.status}`);
             }
-        };
-        checkStatus();
-        const iv = setInterval(checkStatus, 10000);
-        return () => clearInterval(iv);
-    }, [authState]);
+
+            const d = await res.json();
+            if (signal.aborted) return;
+            setServerPing(Math.round(performance.now() - start));
+            setServerOnline(true);
+            if (d.remaining !== undefined) updateSyncCooldown(d.remaining);
+            if (d.lastUpdated) {
+                setLastSyncDate(new Date(d.lastUpdated).toLocaleString(undefined, { timeZoneName: 'short' }));
+                setLastSyncRaw(d.lastUpdated);
+            }
+
+            // API Version check (only if apiVersion is in response — /sync/status may not have it)
+            if (d.apiVersion !== undefined) {
+                if (d.apiVersion !== CLIENT_API_VERSION) {
+                    if (d.apiVersion > CLIENT_API_VERSION) {
+                        setVersionMismatch(`Client outdated (v${CLIENT_API_VERSION} vs server v${d.apiVersion}). Please ask admin to check Vercel deployments.`);
+                    } else {
+                        setVersionMismatch(`Server outdated (v${d.apiVersion} vs client v${CLIENT_API_VERSION}). Please ask admin to update the server.`);
+                    }
+                } else {
+                    setVersionMismatch(null); // versions match — clear any previous mismatch
+                }
+            }
+
+            // Global Reload Sync
+            if (d.reloadTimestamp && d.reloadTimestamp > clientStartTime) {
+                console.warn('[Sync] Server requested global reload...');
+                setTimeout(() => window.location.reload(), 1000);
+            }
+        } catch (err: unknown) {
+            if (signal.aborted) return;
+            console.warn('[Ping] Connection lost:', errorMessage(err));
+            setServerOnline(false);
+            setServerPing(null);
+        }
+    }, authState === 'authenticated', 60000);
 
     // Progress bar animation
-    useEffect(() => {
-        let interval: any;
-        let msgInterval: any;
-        if (downloading) {
-            interval = setInterval(() => {
-                setProgress(prev => {
-                    if (prev < 40) return prev + 10;
-                    if (prev < 70) return prev + 5;
-                    if (prev < 90) return prev + 2;
-                    if (prev < 95) return prev + 1;
-                    if (prev < 99) return prev + 0.1;
-                    return prev;
-                });
-            }, 300);
-            const msgs = [
-                "Fetching fresh data from the Google gremlins... 👾",
-                "Parsing the ancient scrolls of Los Santos... 📜",
-                "Untangling the spaghetti code... 🍝",
-                "Almost there! Just bribing the server... 💸"
-            ];
-            let i = 0;
-            msgInterval = setInterval(() => { i = (i + 1) % msgs.length; setFunnyMsg(msgs[i]); }, 2500);
-        }
-        return () => { clearInterval(interval); clearInterval(msgInterval); };
-    }, [downloading]);
+    useBrowserPolling(async () => {
+        setProgress(prev => {
+            if (prev < 40) return prev + 10;
+            if (prev < 70) return prev + 5;
+            if (prev < 90) return prev + 2;
+            if (prev < 95) return prev + 1;
+            if (prev < 99) return prev + 0.1;
+            return prev;
+        });
+    }, downloading, 1000);
+    useBrowserPolling(async () => {
+        const msgs = [
+            "Fetching fresh data from the Google gremlins... 👾",
+            "Parsing the ancient scrolls of Los Santos... 📜",
+            "Untangling the spaghetti code... 🍝",
+            "Almost there! Just bribing the server... 💸"
+        ];
+        setFunnyMsg(msgs[Math.floor(Date.now() / 2500) % msgs.length]);
+    }, downloading, 2500);
 
     const handleLogout = () => {
         localStorage.removeItem('authToken');
@@ -3030,7 +3138,7 @@ export default function App() {
             const data = await res.json();
 
             if (res.status === 429) {
-                setSyncCd(data.remaining || 300);
+                updateSyncCooldown(data.remaining || 300);
                 throw new Error(data.error || 'Cooldown active');
             }
             if (!res.ok) throw new Error(data.error || 'Sync failed');
@@ -3040,9 +3148,9 @@ export default function App() {
             setFunnyMsg("Sync complete! Data updated on the server. ✨");
             // Full page reload after sync to ensure all data is fresh
             setTimeout(() => window.location.reload(), 1500);
-        } catch (e: any) {
+        } catch (e: unknown) {
             setProgress(0);
-            setFunnyMsg(e.message || "Sync failed! 💥");
+            setFunnyMsg(errorMessage(e) || "Sync failed! 💥");
             setTimeout(() => setFunnyMsg(''), 6000);
         } finally {
             setDownloading(false);
@@ -3054,19 +3162,19 @@ export default function App() {
             return (
                 <div className="flex flex-col items-center justify-center py-20 animate-in fade-in duration-500">
                     <div className={`text-5xl mb-6 ${serverOnline ? 'animate-bounce' : 'grayscale opacity-50'}`}>{serverOnline ? '📥' : '📡'}</div>
-                    <h3 className="text-xl font-bold text-slate-800 mb-2">{serverOnline ? 'Syncing with Server, Please refresh this page if you are stuck.' : 'Server Offline'}</h3>
+                    <h3 className="text-xl font-bold text-neutral-800 mb-2">{serverOnline ? 'Syncing with Server, Please refresh this page if you are stuck.' : 'Server Offline'}</h3>
                     {!serverOnline && <p className="text-xs text-amber-600 font-bold mb-4 uppercase tracking-wider">Working in Offline Mode</p>}
                     <div className="flex flex-col gap-2 w-72">
-                        <div className={`p-2 rounded-lg border text-xs font-mono flex justify-between ${parsedData ? 'bg-green-50 border-green-200 text-green-700' : (localStorage.getItem('cache_parsedData') ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-slate-50 border-slate-200 text-slate-500')}`}>
+                        <div className={`p-2 rounded-lg border text-xs font-mono flex justify-between ${parsedData ? 'bg-green-50 border-green-200 text-green-700' : (localStorage.getItem('cache_parsedData') ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-neutral-50 border-neutral-200 text-neutral-500')}`}>
                             <span>Core Data (Cars/Items):</span>
                             <span>{parsedData ? '✓ OK' : (localStorage.getItem('cache_parsedData') ? '✓ Cached' : 'Loading...')}</span>
                         </div>
-                        <div className={`p-2 rounded-lg border text-xs font-mono flex justify-between ${Object.keys(templateData).length > 0 ? 'bg-green-50 border-green-200 text-green-700' : (localStorage.getItem('cache_templateData') ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-slate-50 border-slate-200 text-slate-500')}`}>
+                        <div className={`p-2 rounded-lg border text-xs font-mono flex justify-between ${Object.keys(templateData).length > 0 ? 'bg-green-50 border-green-200 text-green-700' : (localStorage.getItem('cache_templateData') ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-neutral-50 border-neutral-200 text-neutral-500')}`}>
                             <span>Templates:</span>
                             <span>{Object.keys(templateData).length > 0 ? '✓ OK' : (localStorage.getItem('cache_templateData') ? '✓ Cached' : 'Loading...')}</span>
                         </div>
                     </div>
-                    <p className="mt-8 text-slate-400 text-[10px] uppercase tracking-widest font-bold">
+                    <p className="mt-8 text-neutral-400 text-[10px] uppercase tracking-widest font-bold">
                         {serverOnline ? 'Please wait a few seconds' : 'Using previously synced data'}
                     </p>
                     <button
@@ -3075,7 +3183,7 @@ export default function App() {
                             if (cached) setParsedData(JSON.parse(cached));
                             else setParsedData({});
                         }}
-                        className="mt-4 bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-lg text-xs font-bold transition-all"
+                        className="mt-4 bg-neutral-200 hover:bg-neutral-300 text-neutral-700 px-4 py-2 rounded-lg text-xs font-bold transition-all"
                     >
                         {serverOnline ? 'Bypass & Use Cache' : 'Continue with Offline Data'}
                     </button>
@@ -3084,20 +3192,17 @@ export default function App() {
         }
 
         switch (activeTab) {
-            case 'Car Ads': return <CarForm options={carOptions} stateValues={carStateValues} />;
-            case 'Items & Clothing': return <ItemsClothingForm itemOptions={itemOptions} clothOptions={clothOptions} prefs={prefs} />;
-            case 'House Ads': return <HouseForm />;
-            case 'Business Ads': return <BusinessForm />;
-            case 'Work Ads': return <WorkForm />;
-            case 'Dating Ads': return <DatingForm options={carOptions} />;
-            case 'Others': return <OthersForm allItemOptions={[...itemOptions, ...clothOptions]} />;
-            case 'Templates': {
-                const processedTemplates = extractAllTemplates(templateData);
-                return <TemplatesForm templates={processedTemplates} />;
-            }
-            case 'Rejections': return <RejectionsForm />;
-            case 'Manager': return <ManagerForm data={managerData} />;
-            default: return <CarForm options={carOptions} stateValues={carStateValues} />;
+            case 'Car Ads': return <MemoCarForm options={carOptions} stateValues={carStateValues} nameChanges={carNameChanges} />;
+            case 'Items & Clothing': return <MemoItemsClothingForm itemOptions={itemOptions} clothOptions={clothOptions} prefs={prefs} />;
+            case 'House Ads': return <MemoHouseForm />;
+            case 'Business Ads': return <MemoBusinessForm />;
+            case 'Work Ads': return <MemoWorkForm />;
+            case 'Dating Ads': return <MemoDatingForm />;
+            case 'Others': return <MemoOthersForm allItemOptions={allItemOptions} />;
+            case 'Templates': return <MemoTemplatesForm templates={processedTemplates} />;
+            case 'Rejections': return <MemoRejectionsForm />;
+            case 'Manager': return <MemoManagerForm data={managerData} />;
+            default: return <MemoCarForm options={carOptions} stateValues={carStateValues} nameChanges={carNameChanges} />;
         }
     };
 
@@ -3121,8 +3226,8 @@ export default function App() {
             setConfig(payload);
             setConfigSavingMsg('✓ Settings saved successfully');
             setTimeout(() => setConfigSavingMsg(''), 3000);
-        } catch (e: any) {
-            setConfigSavingMsg(`❌ Error: ${e.message}`);
+        } catch (e: unknown) {
+            setConfigSavingMsg(`❌ Error: ${errorMessage(e)}`);
         }
         setConfigSaving(false);
     };
@@ -3141,7 +3246,7 @@ export default function App() {
         try {
             const r = await authFetch('/sessions/active');
             const d = await r.json();
-            if (d.sessions) setActiveSessions(d.sessions.sort((a: any, b: any) => b.created - a.created));
+            if (d.sessions) setActiveSessions(d.sessions.sort((a: ActiveSession, b: ActiveSession) => b.created - a.created));
         } catch { }
         setSessionsLoading(false);
     };
@@ -3152,8 +3257,8 @@ export default function App() {
         try {
             const res = await authFetch('/admin/reload-all', { method: 'POST' });
             if (!res.ok) throw new Error('Failed to send reload command');
-            alert('🚀 Global reload triggered. All active clients will refresh within 10 seconds.');
-        } catch (e: any) { alert(`❌ Error: ${e.message}`); }
+            alert('🚀 Global reload triggered. Clients refresh when they return to the app or at their next status check.');
+        } catch (e: unknown) { alert(`❌ Error: ${errorMessage(e)}`); }
         setReloadInFlight(false);
     };
 
@@ -3165,7 +3270,7 @@ export default function App() {
             if (!r.ok) throw new Error(d.error);
             setNewUserName(''); setNewUserPin(''); setUsersMsg(`✓ ${newUserName} added`);
             loadUsers();
-        } catch (e: any) { setUsersMsg(e.message); }
+        } catch (e: unknown) { setUsersMsg(errorMessage(e)); }
     };
 
     const deleteUser = async (pin: string) => {
@@ -3184,7 +3289,7 @@ export default function App() {
             const d = await r.json();
             if (!r.ok) throw new Error(d.error);
             loadUsers();
-        } catch (e: any) { alert(e.message); }
+        } catch (e: unknown) { alert(errorMessage(e)); }
     };
 
     const unsuspendUser = async (pin: string) => {
@@ -3193,7 +3298,7 @@ export default function App() {
             const d = await r.json();
             if (!r.ok) throw new Error(d.error);
             loadUsers();
-        } catch (e: any) { alert(e.message); }
+        } catch (e: unknown) { alert(errorMessage(e)); }
     };
 
     const sendReport = async () => {
@@ -3208,23 +3313,24 @@ export default function App() {
             if (!res.ok) throw new Error('Failed to send');
             setReportStatus('✓ Report sent! Thank you.');
             setTimeout(() => { setShowReport(false); setReportMsg(''); setReportTitle(''); setReportStatus(''); }, 2000);
-        } catch (e: any) {
-            setReportStatus(`❌ Error: ${e.message}`);
+        } catch (e: unknown) {
+            setReportStatus(`❌ Error: ${errorMessage(e)}`);
         }
         setReportSaving(false);
     };
 
+    const loadAdminSettings = useEffectEvent(() => { loadConfig(); loadUsers(); });
     useEffect(() => {
-        if (showSettings && isAdmin) { loadConfig(); loadUsers(); }
-    }, [showSettings]);
+        if (showSettings && isAdmin) loadAdminSettings();
+    }, [showSettings, isAdmin]);
 
     // ── Auth Screens ──
     if (authState === 'loading') {
         return (
-            <div className="min-h-screen bg-slate-100 flex items-center justify-center">
+            <div className="min-h-screen bg-neutral-100 flex items-center justify-center">
                 <div className="text-center">
-                    <h1 className="text-3xl font-extrabold bg-gradient-to-r from-sky-400 to-teal-500 bg-clip-text text-transparent mb-4">LifeInvaider</h1>
-                    <p className="text-slate-500 font-mono text-sm animate-pulse">Connecting to auth server...</p>
+                    <h1 className="text-3xl font-extrabold text-brand-500 mb-4">LifeInvaider</h1>
+                    <p className="text-neutral-500 font-mono text-sm animate-pulse">Connecting to auth server...</p>
                 </div>
             </div>
         );
@@ -3279,7 +3385,7 @@ export default function App() {
                     <p className="text-xs text-zinc-500 mb-6">You can still contact admin via chat or submit a bug report.</p>
 
                     <div className="flex gap-3 justify-center mb-8">
-                        <button onClick={() => setChatOpen(true)} className="px-5 py-2.5 bg-sky-500 text-white rounded-xl text-sm font-bold uppercase tracking-wider hover:bg-sky-400 transition-colors flex items-center gap-2">
+                        <button onClick={() => setChatOpen(true)} className="px-5 py-2.5 bg-brand-500 text-white rounded-xl text-sm font-bold uppercase tracking-wider hover:bg-brand-400 transition-colors flex items-center gap-2">
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
                             Chat with Admin
                         </button>
@@ -3296,18 +3402,18 @@ export default function App() {
                     <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-80 sm:w-96 rounded-2xl shadow-2xl border bg-zinc-800 border-zinc-600 flex flex-col overflow-hidden animate-in fade-in duration-300" style={{ maxHeight: '70vh' }}>
                         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-600 bg-zinc-900">
                             <span className="text-sm font-extrabold uppercase tracking-wider text-zinc-100">Chat with Admin</span>
-                            <button onClick={() => setChatOpen(false)} className="text-slate-400 hover:text-red-500 font-bold text-lg transition-colors">✕</button>
+                            <button onClick={() => setChatOpen(false)} className="text-neutral-400 hover:text-red-500 font-bold text-lg transition-colors">✕</button>
                         </div>
                         <div className="flex-1 overflow-y-auto p-3 space-y-2" style={{ maxHeight: '45vh' }}>
                             {chatMessages.length === 0 ? (
                                 <div className="p-8 text-center text-zinc-500"><p className="text-sm font-mono">No messages yet. Say hi!</p></div>
-                            ) : chatMessages.map((m: any, i: number) => {
+                            ) : chatMessages.map((m: ChatMessage, i: number) => {
                                 const isMine = m.from === userName;
                                 return (
                                     <div key={i} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
-                                        <div className={`max-w-[75%] px-3 py-2 rounded-xl text-[13px] leading-relaxed ${isMine ? 'bg-sky-500 text-white rounded-br-sm' : 'bg-zinc-700 text-zinc-200 rounded-bl-sm'}`}>
+                                        <div className={`max-w-[75%] px-3 py-2 rounded-xl text-[13px] leading-relaxed ${isMine ? 'bg-brand-500 text-white rounded-br-sm' : 'bg-zinc-700 text-zinc-200 rounded-bl-sm'}`}>
                                             <p className="break-words">{m.text}</p>
-                                            <p className={`text-[8px] mt-0.5 ${isMine ? 'text-sky-200' : 'text-zinc-500'}`}>{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+                                            <p className={`text-[8px] mt-0.5 ${isMine ? 'text-brand-200' : 'text-zinc-500'}`}>{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
                                         </div>
                                     </div>
                                 );
@@ -3316,7 +3422,7 @@ export default function App() {
                         </div>
                         <div className="flex gap-2 p-3 border-t border-zinc-600">
                             <input type="text" value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); sendChat(); } }} placeholder="Type a message..." className="flex-1 px-3 py-2 rounded-xl text-sm outline-none border bg-zinc-700 border-zinc-600 text-zinc-100 placeholder:text-zinc-500" />
-                            <button onClick={sendChat} disabled={chatSending || !chatInput.trim()} className="px-3 py-2 bg-sky-500 text-white rounded-xl hover:bg-sky-400 transition-colors disabled:opacity-50">
+                            <button onClick={sendChat} disabled={chatSending || !chatInput.trim()} className="px-3 py-2 bg-brand-500 text-white rounded-xl hover:bg-brand-400 transition-colors disabled:opacity-50">
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>
                             </button>
                         </div>
@@ -3334,7 +3440,7 @@ export default function App() {
                             <input type="text" value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="Title (optional)" className="w-full bg-zinc-700 border border-zinc-600 p-3 rounded-xl text-zinc-100 outline-none mb-3 text-sm" />
                             <textarea value={reportMsg} onChange={e => setReportMsg(e.target.value)} placeholder="Describe the issue..." className="w-full bg-zinc-700 border border-zinc-600 p-3 rounded-xl text-zinc-100 outline-none text-sm h-24 resize-none mb-3" />
                             {reportStatus && <p className="text-xs text-amber-400 mb-2">{reportStatus}</p>}
-                            <button onClick={sendReport} disabled={reportSaving} className="w-full py-2.5 bg-sky-500 text-white rounded-xl font-bold uppercase text-sm hover:bg-sky-400 transition-colors disabled:opacity-50">
+                            <button onClick={sendReport} disabled={reportSaving} className="w-full py-2.5 bg-brand-500 text-white rounded-xl font-bold uppercase text-sm hover:bg-brand-400 transition-colors disabled:opacity-50">
                                 {reportSaving ? 'Sending...' : 'Send Report'}
                             </button>
                         </div>
@@ -3346,17 +3452,17 @@ export default function App() {
 
     // ── Authenticated App ──
     return (
-        <div className={`min-h-screen p-4 sm:p-6 lg:p-8 flex flex-col items-center relative transition-colors duration-300 ${prefs.darkMode ? 'dark-mode bg-zinc-900 text-zinc-100' : 'bg-slate-100 text-slate-800'}`}>
+        <div className={`min-h-screen p-4 sm:p-6 lg:p-8 flex flex-col items-center relative transition-colors duration-300 ${prefs.darkMode ? 'dark-mode bg-zinc-900 text-zinc-100' : 'bg-neutral-100 text-neutral-800'}`}>
 
             {/* Sync reminder notification */}
             {syncReminderVisible && (
                 <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] animate-in fade-in slide-in-from-top-4 duration-500">
                     <div className={`flex items-center gap-3 px-5 py-3 rounded-xl shadow-2xl border ${prefs.darkMode ? 'bg-zinc-800 border-amber-600/50' : 'bg-white border-amber-300'}`}>
                         <span className="text-lg">⏰</span>
-                        <p className={`text-sm font-medium ${prefs.darkMode ? 'text-zinc-200' : 'text-slate-700'}`}>
-                            Database has not been updated since <span className="font-bold text-amber-500">{syncAgoText}</span>. Press <span className="font-bold text-sky-500">⟳ Sync DB</span> to refresh.
+                        <p className={`text-sm font-medium ${prefs.darkMode ? 'text-zinc-200' : 'text-neutral-700'}`}>
+                            Database has not been updated since <span className="font-bold text-amber-500">{syncAgoText}</span>. Press <span className="font-bold text-brand-500">⟳ Sync DB</span> to refresh.
                         </p>
-                        <button onClick={() => setSyncReminderDismissed(true)} className="text-slate-400 hover:text-red-500 font-bold text-lg transition-colors ml-2">✕</button>
+                        <button onClick={() => setSyncReminderDismissed(true)} className="text-neutral-400 hover:text-red-500 font-bold text-lg transition-colors ml-2">✕</button>
                     </div>
                 </div>
             )}
@@ -3397,7 +3503,7 @@ export default function App() {
                             <p className={`text-sm font-bold ${prefs.darkMode ? 'text-orange-200' : 'text-orange-800'}`}>Server Maintenance</p>
                             <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-orange-300' : 'text-orange-600'}`}>Working from cached data. Some features may be limited.</p>
                         </div>
-                        <button onClick={() => setMaintenanceDismissed(true)} className="text-slate-400 hover:text-red-500 font-bold text-lg transition-colors ml-2">✕</button>
+                        <button onClick={() => setMaintenanceDismissed(true)} className="text-neutral-400 hover:text-red-500 font-bold text-lg transition-colors ml-2">✕</button>
                     </div>
                 </div>
             )}
@@ -3408,54 +3514,54 @@ export default function App() {
                     <div className={`flex items-center gap-3 px-5 py-3 rounded-xl shadow-2xl border ${globalAlert.type === 'success' ? (prefs.darkMode ? 'bg-emerald-900/90 border-emerald-700' : 'bg-emerald-50 border-emerald-300') :
                         globalAlert.type === 'danger' ? (prefs.darkMode ? 'bg-red-900/90 border-red-700' : 'bg-red-50 border-red-300') :
                             globalAlert.type === 'warning' ? (prefs.darkMode ? 'bg-amber-900/90 border-amber-700' : 'bg-amber-50 border-amber-300') :
-                                (prefs.darkMode ? 'bg-sky-900/90 border-sky-700' : 'bg-sky-50 border-sky-300')
+                                (prefs.darkMode ? 'bg-brand-900/90 border-brand-700' : 'bg-brand-50 border-brand-300')
                         }`}>
                         <span className="text-lg shrink-0">{globalAlert.type === 'success' ? '✅' : globalAlert.type === 'danger' ? '🚨' : globalAlert.type === 'warning' ? '⚠️' : 'ℹ️'}</span>
                         <p className={`text-sm font-medium flex-1 ${globalAlert.type === 'success' ? (prefs.darkMode ? 'text-emerald-200' : 'text-emerald-800') :
                             globalAlert.type === 'danger' ? (prefs.darkMode ? 'text-red-200' : 'text-red-800') :
                                 globalAlert.type === 'warning' ? (prefs.darkMode ? 'text-amber-200' : 'text-amber-800') :
-                                    (prefs.darkMode ? 'text-sky-200' : 'text-sky-800')
+                                    (prefs.darkMode ? 'text-brand-200' : 'text-brand-800')
                             }`}>{globalAlert.message}</p>
-                        <button onClick={() => setAlertDismissed(true)} className="text-slate-400 hover:text-red-500 font-bold text-lg transition-colors shrink-0">✕</button>
+                        <button onClick={() => setAlertDismissed(true)} className="text-neutral-400 hover:text-red-500 font-bold text-lg transition-colors shrink-0">✕</button>
                     </div>
                 </div>
             )}
 
             {/* Admin Settings Modal */}
             {showSettings && isAdmin && (
-                <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                    <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-lg border border-slate-300 max-h-[90vh] overflow-y-auto">
+                <div className="fixed inset-0 bg-neutral-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                    <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-lg border border-neutral-300 max-h-[90vh] overflow-y-auto">
                         <div className="flex justify-between items-center mb-4">
-                            <h2 className="text-lg font-extrabold text-slate-800 uppercase tracking-widest">Admin Panel</h2>
-                            <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-red-500 font-bold text-xl">✕</button>
+                            <h2 className="text-lg font-extrabold text-neutral-800 uppercase tracking-widest">Admin Panel</h2>
+                            <button onClick={() => setShowSettings(false)} className="text-neutral-400 hover:text-red-500 font-bold text-xl">✕</button>
                         </div>
 
                         {/* Tabs */}
-                        <div className="flex gap-1 bg-slate-100 p-1 rounded-lg mb-4 border border-slate-300">
-                            <button onClick={() => setSettingsTab('config')} className={`flex-1 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${settingsTab === 'config' ? 'bg-white text-sky-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Configuration</button>
-                            <button onClick={() => setSettingsTab('users')} className={`flex-1 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${settingsTab === 'users' ? 'bg-white text-sky-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Users</button>
-                            <button onClick={() => { setSettingsTab('sessions'); loadActiveSessions(); }} className={`flex-1 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${settingsTab === 'sessions' ? 'bg-white text-sky-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Sessions</button>
+                        <div className="flex gap-1 bg-neutral-100 p-1 rounded-lg mb-4 border border-neutral-300">
+                            <button onClick={() => setSettingsTab('config')} className={`flex-1 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${settingsTab === 'config' ? 'bg-white text-brand-600 shadow-sm' : 'text-neutral-500 hover:text-neutral-700'}`}>Configuration</button>
+                            <button onClick={() => setSettingsTab('users')} className={`flex-1 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${settingsTab === 'users' ? 'bg-white text-brand-600 shadow-sm' : 'text-neutral-500 hover:text-neutral-700'}`}>Users</button>
+                            <button onClick={() => { setSettingsTab('sessions'); loadActiveSessions(); }} className={`flex-1 py-2 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${settingsTab === 'sessions' ? 'bg-white text-brand-600 shadow-sm' : 'text-neutral-500 hover:text-neutral-700'}`}>Sessions</button>
                         </div>
 
                         {settingsTab === 'config' && (
                             <div className="flex flex-col gap-4 animate-in fade-in duration-200">
                                 <div>
-                                    <label className="text-xs font-bold text-slate-600 uppercase mb-1 block">Policy Doc URL</label>
-                                    <input type="text" value={config.doc1_url || ""} onChange={e => setConfig({ ...config, doc1_url: e.target.value })} className="w-full bg-slate-50 border border-slate-300 p-2 text-xs font-mono rounded-md text-slate-800 outline-none focus:border-sky-500" />
+                                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Policy Doc URL</label>
+                                    <input type="text" value={config.doc1_url || ""} onChange={e => setConfig({ ...config, doc1_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
                                 </div>
                                 <div>
-                                    <label className="text-xs font-bold text-slate-600 uppercase mb-1 block">Templates Sheet URL</label>
-                                    <input type="text" value={config.templates_url || ""} onChange={e => setConfig({ ...config, templates_url: e.target.value })} className="w-full bg-slate-50 border border-slate-300 p-2 text-xs font-mono rounded-md text-slate-800 outline-none focus:border-sky-500" />
+                                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Templates Sheet URL</label>
+                                    <input type="text" value={config.templates_url || ""} onChange={e => setConfig({ ...config, templates_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
                                 </div>
                                 <div>
-                                    <label className="text-xs font-bold text-slate-600 uppercase mb-1 block">Cars/Items Sheet URL</label>
-                                    <input type="text" value={config.cars_url || ""} onChange={e => setConfig({ ...config, cars_url: e.target.value })} className="w-full bg-slate-50 border border-slate-300 p-2 text-xs font-mono rounded-md text-slate-800 outline-none focus:border-sky-500" />
+                                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Cars/Items Sheet URL</label>
+                                    <input type="text" value={config.cars_url || ""} onChange={e => setConfig({ ...config, cars_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
                                 </div>
                                 <div>
-                                    <label className="text-xs font-bold text-slate-600 uppercase mb-1 block">Manager Prices Sheet URL</label>
-                                    <input type="text" value={config.manager_url || ""} onChange={e => setConfig({ ...config, manager_url: e.target.value })} className="w-full bg-slate-50 border border-slate-300 p-2 text-xs font-mono rounded-md text-slate-800 outline-none focus:border-sky-500" />
+                                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Manager Prices Sheet URL</label>
+                                    <input type="text" value={config.manager_url || ""} onChange={e => setConfig({ ...config, manager_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
                                 </div>
-                                <p className="text-[10px] text-slate-500 font-mono text-right">Last: {config.last_updated}</p>
+                                <p className="text-[10px] text-neutral-500 font-mono text-right">Last: {config.last_updated}</p>
                                 {configSavingMsg && <p className={`text-[10px] font-mono text-center ${configSavingMsg.startsWith('✓') ? 'text-green-600' : 'text-red-500'}`}>{configSavingMsg}</p>}
                                 <button onClick={saveConfig} disabled={configSaving} className="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-lg uppercase tracking-widest transition-colors disabled:opacity-50">
                                     {configSaving ? 'Saving...' : 'Save Configuration'}
@@ -3468,26 +3574,26 @@ export default function App() {
                                 {/* Add User */}
                                 <div className="flex gap-2 items-end">
                                     <div className="flex-1">
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">Name</label>
-                                        <input type="text" value={newUserName} onChange={e => setNewUserName(e.target.value)} placeholder="Username" className="w-full bg-slate-50 border border-slate-300 p-2 text-sm rounded-md text-slate-800 outline-none focus:border-sky-500" />
+                                        <label className="text-[10px] font-bold text-neutral-500 uppercase block mb-0.5">Name</label>
+                                        <input type="text" value={newUserName} onChange={e => setNewUserName(e.target.value)} placeholder="Username" className="w-full bg-neutral-50 border border-neutral-300 p-2 text-sm rounded-md text-neutral-800 outline-none focus:border-brand-500" />
                                     </div>
                                     <div className="w-24">
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">PIN</label>
-                                        <input type="text" value={newUserPin} onChange={e => setNewUserPin(e.target.value.replace(/\D/g, '').slice(0, 4))} placeholder="4 digits" maxLength={4} className="w-full bg-slate-50 border border-slate-300 p-2 text-sm rounded-md text-slate-800 outline-none focus:border-sky-500 font-mono text-center" />
+                                        <label className="text-[10px] font-bold text-neutral-500 uppercase block mb-0.5">PIN</label>
+                                        <input type="text" value={newUserPin} onChange={e => setNewUserPin(e.target.value.replace(/\D/g, '').slice(0, 4))} placeholder="4 digits" maxLength={4} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-sm rounded-md text-neutral-800 outline-none focus:border-brand-500 font-mono text-center" />
                                     </div>
-                                    <button onClick={addUser} className="bg-sky-500 hover:bg-sky-600 text-white px-4 py-2 rounded-md text-xs font-bold uppercase transition-colors">Add</button>
+                                    <button onClick={addUser} className="bg-brand-500 hover:bg-brand-600 text-white px-4 py-2 rounded-md text-xs font-bold uppercase transition-colors">Add</button>
                                 </div>
                                 {usersMsg && <p className={`text-xs font-mono ${usersMsg.startsWith('✓') ? 'text-green-600' : 'text-red-500'}`}>{usersMsg}</p>}
 
                                 {/* Users List */}
-                                <div className="border-t border-slate-200 pt-3 mt-1">
-                                    <p className="text-[10px] font-bold text-slate-500 uppercase mb-2 tracking-wider">Registered Users ({usersList.length})</p>
+                                <div className="border-t border-neutral-200 pt-3 mt-1">
+                                    <p className="text-[10px] font-bold text-neutral-500 uppercase mb-2 tracking-wider">Registered Users ({usersList.length})</p>
                                     <div className="flex flex-col gap-1.5 max-h-[250px] overflow-y-auto">
                                         {usersList.map(u => (
-                                            <div key={u.pin} className={`flex items-center justify-between border rounded-lg px-3 py-2 ${u.suspended ? 'bg-red-50 border-red-200' : 'bg-slate-50 border-slate-200'}`}>
+                                            <div key={u.pin} className={`flex items-center justify-between border rounded-lg px-3 py-2 ${u.suspended ? 'bg-red-50 border-red-200' : 'bg-neutral-50 border-neutral-200'}`}>
                                                 <div className="flex-1 min-w-0">
-                                                    <span className="text-sm font-bold text-slate-800">{u.name}</span>
-                                                    <span className="text-[10px] text-slate-400 font-mono ml-2">PIN: {u.pin}</span>
+                                                    <span className="text-sm font-bold text-neutral-800">{u.name}</span>
+                                                    <span className="text-[10px] text-neutral-400 font-mono ml-2">PIN: {u.pin}</span>
                                                     {u.role === 'admin' && <span className="text-[9px] bg-amber-100 text-amber-700 font-bold uppercase px-1.5 py-0.5 rounded ml-2">Admin</span>}
                                                     {u.suspended && <span className="text-[9px] bg-red-100 text-red-600 font-bold uppercase px-1.5 py-0.5 rounded ml-2" title={u.suspendReason || 'No reason'}>⛔ Suspended</span>}
                                                     {u.previousLocation && u.currentLocation && u.previousLocation !== u.currentLocation && (
@@ -3495,12 +3601,12 @@ export default function App() {
                                                     )}
                                                     {u.suspended && u.suspendReason && <p className="text-[9px] text-red-400 font-mono mt-0.5 truncate">Reason: {u.suspendReason}</p>}
                                                     {u.currentLocation && (
-                                                        <p className="text-[9px] text-slate-400 font-mono mt-0.5">
+                                                        <p className="text-[9px] text-neutral-400 font-mono mt-0.5">
                                                             📍 {u.currentLocation}
                                                             {u.previousLocation && u.previousLocation !== u.currentLocation && (
                                                                 <span className="text-amber-500 ml-1">← was: {u.previousLocation}</span>
                                                             )}
-                                                            {u.lastLoginIP && <span className="text-slate-300 ml-1">({u.lastLoginIP})</span>}
+                                                            {u.lastLoginIP && <span className="text-neutral-300 ml-1">({u.lastLoginIP})</span>}
                                                         </p>
                                                     )}
                                                 </div>
@@ -3530,7 +3636,7 @@ export default function App() {
                                         <p className="text-[10px] text-orange-600 font-mono">Registration, sync & data retrieval disabled</p>
                                     </div>
                                     <div
-                                        className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${maintenanceMode ? 'bg-orange-500' : 'bg-slate-300'}`}
+                                        className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${maintenanceMode ? 'bg-orange-500' : 'bg-neutral-300'}`}
                                         onClick={async () => {
                                             try {
                                                 const r = await authFetch('/admin/maintenance', { method: 'POST', body: JSON.stringify({ enabled: !maintenanceMode }) });
@@ -3544,17 +3650,17 @@ export default function App() {
                                 </div>
 
                                 {/* Admin Alert Broadcast */}
-                                <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 shadow-sm">
-                                    <p className="text-xs font-bold text-sky-800 uppercase tracking-wider mb-2">📢 Broadcast Alert</p>
+                                <div className="bg-brand-50 border border-brand-200 rounded-xl p-4 shadow-sm">
+                                    <p className="text-xs font-bold text-brand-800 uppercase tracking-wider mb-2">📢 Broadcast Alert</p>
                                     <div className="flex gap-1 mb-2">
                                         {['info', 'success', 'warning', 'danger'].map(t => (
                                             <button key={t} onClick={() => setAdminAlertType(t)} className={`flex-1 py-1 rounded text-[10px] font-bold uppercase transition-colors border ${adminAlertType === t
-                                                ? (t === 'success' ? 'bg-emerald-500 text-white border-emerald-600' : t === 'danger' ? 'bg-red-500 text-white border-red-600' : t === 'warning' ? 'bg-amber-500 text-white border-amber-600' : 'bg-sky-500 text-white border-sky-600')
-                                                : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                                                ? (t === 'success' ? 'bg-emerald-500 text-white border-emerald-600' : t === 'danger' ? 'bg-red-500 text-white border-red-600' : t === 'warning' ? 'bg-amber-500 text-white border-amber-600' : 'bg-brand-500 text-white border-brand-600')
+                                                : 'bg-white text-neutral-500 border-neutral-200 hover:bg-neutral-50'
                                                 }`}>{t}</button>
                                         ))}
                                     </div>
-                                    <input type="text" value={adminAlertMsg} onChange={e => setAdminAlertMsg(e.target.value)} placeholder="Alert message for all users..." className="w-full bg-white border border-slate-300 p-2 text-sm rounded-lg outline-none focus:border-sky-500 mb-2" />
+                                    <input type="text" value={adminAlertMsg} onChange={e => setAdminAlertMsg(e.target.value)} placeholder="Alert message for all users..." className="w-full bg-white border border-neutral-300 p-2 text-sm rounded-lg outline-none focus:border-brand-500 mb-2" />
                                     <div className="flex gap-2">
                                         <button
                                             onClick={async () => {
@@ -3568,7 +3674,7 @@ export default function App() {
                                                 setAdminAlertSending(false);
                                             }}
                                             disabled={adminAlertSending || !adminAlertMsg.trim()}
-                                            className="flex-1 bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white py-2 rounded-lg text-[10px] font-bold uppercase transition-all"
+                                            className="flex-1 bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-white py-2 rounded-lg text-[10px] font-bold uppercase transition-all"
                                         >{adminAlertSending ? 'Sending...' : '📢 Send Alert'}</button>
                                         {globalAlert && (
                                             <button
@@ -3579,12 +3685,12 @@ export default function App() {
                                                         if (d.success) setGlobalAlert(null);
                                                     } catch { alert('Failed to clear alert'); }
                                                 }}
-                                                className="bg-slate-200 hover:bg-slate-300 text-slate-600 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all"
+                                                className="bg-neutral-200 hover:bg-neutral-300 text-neutral-600 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all"
                                             >✕ Clear</button>
                                         )}
                                     </div>
                                     {globalAlert && (
-                                        <p className="text-[9px] text-slate-500 font-mono mt-2">Active: [{globalAlert.type}] {globalAlert.message}</p>
+                                        <p className="text-[9px] text-neutral-500 font-mono mt-2">Active: [{globalAlert.type}] {globalAlert.message}</p>
                                     )}
                                 </div>
 
@@ -3623,34 +3729,34 @@ export default function App() {
                                     </button>
                                 </div>
 
-                                <div className="border-t border-slate-200 pt-3">
+                                <div className="border-t border-neutral-200 pt-3">
                                     <div className="flex justify-between items-end mb-3">
-                                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Active Sessions ({activeSessions.length})</p>
-                                        <button onClick={loadActiveSessions} disabled={sessionsLoading} className="text-sky-500 hover:text-sky-600 text-[10px] font-bold uppercase transition-all">
+                                        <p className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Active Sessions ({activeSessions.length})</p>
+                                        <button onClick={loadActiveSessions} disabled={sessionsLoading} className="text-brand-500 hover:text-brand-600 text-[10px] font-bold uppercase transition-all">
                                             {sessionsLoading ? 'Refreshing...' : '🔄 Refresh List'}
                                         </button>
                                     </div>
 
                                     <div className="flex flex-col gap-2 max-h-[280px] overflow-y-auto pr-1">
                                         {activeSessions.length === 0 ? (
-                                            <p className="text-center py-10 text-slate-400 text-xs font-mono uppercase tracking-widest">No active sessions found</p>
+                                            <p className="text-center py-10 text-neutral-400 text-xs font-mono uppercase tracking-widest">No active sessions found</p>
                                         ) : (
                                             activeSessions.map((s, idx) => (
-                                                <div key={idx} className="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm hover:border-slate-300 transition-all">
+                                                <div key={idx} className="flex items-center justify-between bg-white border border-neutral-200 rounded-xl px-4 py-3 shadow-sm hover:border-neutral-300 transition-all">
                                                     <div className="flex flex-col">
                                                         <div className="flex items-center gap-2">
-                                                            <span className="text-sm font-extrabold text-slate-800">{s.name}</span>
-                                                            <span className={`text-[8px] font-bold uppercase px-1.5 py-0.5 rounded ${s.role === 'admin' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
+                                                            <span className="text-sm font-extrabold text-neutral-800">{s.name}</span>
+                                                            <span className={`text-[8px] font-bold uppercase px-1.5 py-0.5 rounded ${s.role === 'admin' ? 'bg-amber-100 text-amber-700' : 'bg-neutral-100 text-neutral-500'}`}>
                                                                 {s.role}
                                                             </span>
                                                             <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
                                                         </div>
                                                         <div className="flex gap-3 mt-0.5">
-                                                            <span className="text-[9px] text-slate-400 font-mono">IP: {s.ip}</span>
-                                                            <span className="text-[9px] text-slate-400 font-mono">Since: {new Date(s.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                                                            <span className="text-[9px] text-neutral-400 font-mono">IP: {s.ip}</span>
+                                                            <span className="text-[9px] text-neutral-400 font-mono">Since: {new Date(s.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                                                         </div>
                                                     </div>
-                                                    <div className="text-slate-300 text-lg">👤</div>
+                                                    <div className="text-neutral-300 text-lg">👤</div>
                                                 </div>
                                             ))
                                         )}
@@ -3664,33 +3770,33 @@ export default function App() {
 
             {/* Bug Report Modal */}
             {showReport && (
-                <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-in fade-in duration-300">
-                    <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-md border border-slate-300 flex flex-col gap-4">
+                <div className="fixed inset-0 bg-neutral-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-in fade-in duration-300">
+                    <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-md border border-neutral-300 flex flex-col gap-4">
                         <div className="flex justify-between items-center">
-                            <h2 className="text-lg font-extrabold text-slate-800 uppercase tracking-widest flex items-center gap-2">
+                            <h2 className="text-lg font-extrabold text-neutral-800 uppercase tracking-widest flex items-center gap-2">
                                 <span className="text-2xl">🛠️</span> Bug Report
                             </h2>
-                            <button onClick={() => setShowReport(false)} className="text-slate-400 hover:text-red-500 font-bold text-xl transition-colors">✕</button>
+                            <button onClick={() => setShowReport(false)} className="text-neutral-400 hover:text-red-500 font-bold text-xl transition-colors">✕</button>
                         </div>
 
                         <div className="flex flex-col gap-3">
                             <div>
-                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Issue Type</label>
+                                <label className="text-[10px] font-bold text-neutral-500 uppercase block mb-1">Issue Type</label>
                                 <div className="flex gap-2">
                                     {['feedback', 'critical'].map(t => (
-                                        <button key={t} onClick={() => setReportType(t)} className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all border ${reportType === t ? 'bg-sky-500 text-white border-sky-600 shadow-md' : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'}`}>
+                                        <button key={t} onClick={() => setReportType(t)} className={`flex-1 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all border ${reportType === t ? 'bg-brand-500 text-white border-brand-600 shadow-md' : 'bg-neutral-100 text-neutral-500 border-neutral-200 hover:bg-neutral-200'}`}>
                                             {t}
                                         </button>
                                     ))}
                                 </div>
                             </div>
                             <div>
-                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Title (Optional)</label>
-                                <input type="text" value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="What's wrong?" className="w-full bg-slate-50 border border-slate-200 p-2 text-sm rounded-lg outline-none focus:border-sky-500 transition-all" />
+                                <label className="text-[10px] font-bold text-neutral-500 uppercase block mb-1">Title (Optional)</label>
+                                <input type="text" value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="What's wrong?" className="w-full bg-neutral-50 border border-neutral-200 p-2 text-sm rounded-lg outline-none focus:border-brand-500 transition-all" />
                             </div>
                             <div>
-                                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Detailed Message</label>
-                                <textarea value={reportMsg} onChange={e => setReportMsg(e.target.value)} rows={4} placeholder="Describe the bug..." className="w-full bg-slate-50 border border-slate-200 p-2 text-sm rounded-lg outline-none focus:border-sky-500 transition-all resize-none" />
+                                <label className="text-[10px] font-bold text-neutral-500 uppercase block mb-1">Detailed Message</label>
+                                <textarea value={reportMsg} onChange={e => setReportMsg(e.target.value)} rows={4} placeholder="Describe the bug..." className="w-full bg-neutral-50 border border-neutral-200 p-2 text-sm rounded-lg outline-none focus:border-brand-500 transition-all resize-none" />
                             </div>
                         </div>
 
@@ -3699,7 +3805,7 @@ export default function App() {
                         <button
                             onClick={sendReport}
                             disabled={reportSaving || !reportMsg.trim()}
-                            className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 rounded-xl uppercase tracking-widest transition-all disabled:opacity-50 shadow-lg"
+                            className="w-full bg-neutral-800 hover:bg-neutral-900 text-white font-bold py-3 rounded-xl uppercase tracking-widest transition-all disabled:opacity-50 shadow-lg"
                         >
                             {reportSaving ? 'Submitting...' : 'Send Report'}
                         </button>
@@ -3709,84 +3815,84 @@ export default function App() {
 
             {/* Preferences Modal */}
             {showPrefs && (
-                <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-in fade-in duration-300">
-                    <div className={`p-6 rounded-2xl shadow-2xl w-full max-w-sm border flex flex-col gap-5 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600' : 'bg-white border-slate-300'}`}>
+                <div className="fixed inset-0 bg-neutral-900/60 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-in fade-in duration-300">
+                    <div className={`p-6 rounded-2xl shadow-2xl w-full max-w-sm border flex flex-col gap-5 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600' : 'bg-white border-neutral-300'}`}>
                         <div className="flex justify-between items-center">
-                            <h2 className={`text-lg font-extrabold uppercase tracking-widest flex items-center gap-2 ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>
+                            <h2 className={`text-lg font-extrabold uppercase tracking-widest flex items-center gap-2 ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>
                                 ⚙ Preferences
                             </h2>
-                            <button onClick={() => setShowPrefs(false)} className="text-slate-400 hover:text-red-500 font-bold text-xl transition-colors">✕</button>
+                            <button onClick={() => setShowPrefs(false)} className="text-neutral-400 hover:text-red-500 font-bold text-xl transition-colors">✕</button>
                         </div>
 
                         <div className="flex flex-col gap-3">
                             {/* Auto-Each */}
-                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}>
+                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-neutral-50 border-neutral-200 hover:border-neutral-300'}`}>
                                 <div>
-                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>Auto-Each</p>
-                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>Auto-enable &quot;each&quot; when qty &gt; 1</p>
+                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>Auto-Each</p>
+                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>Auto-enable &quot;each&quot; when qty &gt; 1</p>
                                 </div>
-                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.autoEach ? 'bg-sky-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-slate-300')}`} onClick={() => updatePref('autoEach', !prefs.autoEach)}>
+                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.autoEach ? 'bg-brand-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-neutral-300')}`} onClick={() => updatePref('autoEach', !prefs.autoEach)}>
                                     <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${prefs.autoEach ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
                                 </div>
                             </label>
 
                             {/* Auto-S */}
-                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}>
+                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-neutral-50 border-neutral-200 hover:border-neutral-300'}`}>
                                 <div>
-                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>Auto-S</p>
-                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>Auto-enable plural (+S) when qty &gt; 1</p>
+                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>Auto-S</p>
+                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>Auto-enable plural (+S) when qty &gt; 1</p>
                                 </div>
-                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.autoS ? 'bg-sky-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-slate-300')}`} onClick={() => updatePref('autoS', !prefs.autoS)}>
+                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.autoS ? 'bg-brand-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-neutral-300')}`} onClick={() => updatePref('autoS', !prefs.autoS)}>
                                     <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${prefs.autoS ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
                                 </div>
                             </label>
 
                             {/* Default +S */}
-                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}>
+                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-neutral-50 border-neutral-200 hover:border-neutral-300'}`}>
                                 <div>
-                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>Default +S</p>
-                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>New items start with plural (+S) on</p>
+                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>Default +S</p>
+                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>New items start with plural (+S) on</p>
                                 </div>
-                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.defaultS ? 'bg-sky-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-slate-300')}`} onClick={() => updatePref('defaultS', !prefs.defaultS)}>
+                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.defaultS ? 'bg-brand-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-neutral-300')}`} onClick={() => updatePref('defaultS', !prefs.defaultS)}>
                                     <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${prefs.defaultS ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
                                 </div>
                             </label>
 
                             {/* Bulk Auto S+Each */}
-                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}>
+                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-neutral-50 border-neutral-200 hover:border-neutral-300'}`}>
                                 <div>
-                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>Bulk Auto S+Each</p>
-                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>Auto-enable +S &amp; each when &quot;in bulk&quot;</p>
+                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>Bulk Auto S+Each</p>
+                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>Auto-enable +S &amp; each when &quot;in bulk&quot;</p>
                                 </div>
-                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.autoBulkSEach ? 'bg-sky-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-slate-300')}`} onClick={() => updatePref('autoBulkSEach', !prefs.autoBulkSEach)}>
+                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.autoBulkSEach ? 'bg-brand-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-neutral-300')}`} onClick={() => updatePref('autoBulkSEach', !prefs.autoBulkSEach)}>
                                     <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${prefs.autoBulkSEach ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
                                 </div>
                             </label>
 
                             {/* Dark Mode */}
-                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}>
+                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-neutral-50 border-neutral-200 hover:border-neutral-300'}`}>
                                 <div>
-                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>Dark Mode</p>
-                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>Switch to dark background</p>
+                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>Dark Mode</p>
+                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>Switch to dark background</p>
                                 </div>
-                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.darkMode ? 'bg-sky-500' : 'bg-slate-300'}`} onClick={() => updatePref('darkMode', !prefs.darkMode)}>
+                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.darkMode ? 'bg-brand-500' : 'bg-neutral-300'}`} onClick={() => updatePref('darkMode', !prefs.darkMode)}>
                                     <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${prefs.darkMode ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
                                 </div>
                             </label>
 
                             {/* Sidebar Mode */}
-                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-slate-50 border-slate-200 hover:border-slate-300'}`}>
+                            <label className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-all ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 hover:border-zinc-500' : 'bg-neutral-50 border-neutral-200 hover:border-neutral-300'}`}>
                                 <div>
-                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>Sidebar Tabs</p>
-                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>Move tabs to a left sidebar</p>
+                                    <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>Sidebar Tabs</p>
+                                    <p className={`text-[10px] font-mono ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>Move tabs to a left sidebar</p>
                                 </div>
-                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.sidebarMode ? 'bg-sky-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-slate-300')}`} onClick={() => updatePref('sidebarMode', !prefs.sidebarMode)}>
+                                <div className={`w-11 h-6 rounded-full relative transition-colors cursor-pointer ${prefs.sidebarMode ? 'bg-brand-500' : (prefs.darkMode ? 'bg-zinc-600' : 'bg-neutral-300')}`} onClick={() => updatePref('sidebarMode', !prefs.sidebarMode)}>
                                     <div className={`absolute top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${prefs.sidebarMode ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
                                 </div>
                             </label>
                         </div>
 
-                        <p className={`text-[9px] font-mono text-center ${prefs.darkMode ? 'text-zinc-500' : 'text-slate-400'}`}>Preferences sync across devices via your account.</p>
+                        <p className={`text-[9px] font-mono text-center ${prefs.darkMode ? 'text-zinc-500' : 'text-neutral-400'}`}>Preferences sync across devices via your account.</p>
                     </div>
                 </div>
             )}
@@ -3795,22 +3901,22 @@ export default function App() {
             <div className="w-full max-w-4xl flex justify-between items-center mb-2">
                 <div className="flex items-center gap-2">
                     <span className={`w-2 h-2 rounded-full ${!serverOnline ? 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]' : versionMismatch ? 'bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.6)]' : 'bg-green-500 shadow-[0_0_6px_rgba(34,197,94,0.6)]'} animate-pulse`} />
-                    <span className="text-[10px] font-mono text-slate-500">
+                    <span className="text-[10px] font-mono text-neutral-500">
                         {!serverOnline ? 'Server Offline' : versionMismatch ? 'Version Mismatch' : 'Server Online'}
                         {serverPing !== null && <span className={`ml-1 font-bold ${serverPing < 100 ? 'text-green-600' : serverPing < 300 ? 'text-amber-600' : 'text-red-600'}`}>{serverPing}ms</span>}
                     </span>
                 </div>
             </div>
 
-            <header className="w-full max-w-4xl mb-6 border-b border-slate-400 pb-6 relative flex justify-between items-start">
+            <header className="w-full max-w-4xl mb-6 border-b border-neutral-400 pb-6 relative flex justify-between items-start">
                 <div className="flex-1 text-left">
-                    <h1 className="text-4xl font-extrabold bg-gradient-to-r from-sky-400 to-teal-500 bg-clip-text text-transparent inline-block" style={{ textShadow: '0 0 20px rgba(16, 185, 129, 0.4)' }}>
+                    <h1 className="text-4xl font-extrabold text-brand-500 inline-block">
                         LifeInvader
                     </h1>
-                    <p className="text-slate-600 mt-1 font-mono text-[10px] tracking-[0.2em] uppercase font-bold">Manual Advertisement Generator</p>
+                    <p className="text-neutral-600 mt-1 font-mono text-[10px] tracking-[0.2em] uppercase font-bold">Manual Advertisement Generator</p>
                     {getCEO() && (
-                        <p className="text-sky-600 mt-1 font-mono text-[10px] tracking-tight font-bold">
-                            Current Chief Executive Officer: <span className="text-teal-600 underline decoration-sky-300 underline-offset-2">{getCEO()}</span>
+                        <p className="text-brand-600 mt-1 font-mono text-[10px] tracking-tight font-bold">
+                            Current Chief Executive Officer: <span className="text-brand-600 underline decoration-brand-300 underline-offset-2">{getCEO()}</span>
                         </p>
                     )}
                 </div>
@@ -3818,25 +3924,25 @@ export default function App() {
                 <div className="absolute right-0 top-0 flex flex-col items-end z-20">
                     <div className="flex items-center gap-2">
                         {/* User badge */}
-                        <span className="text-[10px] font-mono text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-300 shadow-sm transition-all hover:bg-white uppercase tracking-wider font-bold">
+                        <span className="text-[10px] font-mono text-neutral-600 bg-neutral-100 px-2.5 py-1.5 rounded-lg border border-neutral-300 shadow-sm transition-all hover:bg-white uppercase tracking-wider font-bold">
                             Welcome, {userName} {isAdmin && '⭐'}
                         </span>
-                        <button onClick={handleLogout} title="Logout" className="bg-slate-100 border border-slate-400 hover:border-red-400 hover:bg-red-50 text-slate-500 hover:text-red-500 px-2 py-1.5 rounded-lg text-xs font-bold transition-all">
+                        <button onClick={handleLogout} title="Logout" className="bg-neutral-100 border border-neutral-400 hover:border-red-400 hover:bg-red-50 text-neutral-500 hover:text-red-500 px-2 py-1.5 rounded-lg text-xs font-bold transition-all">
                             ↪ Out
                         </button>
 
-                        <button onClick={() => setShowReport(true)} title="Report a Bug" className={`border hover:border-amber-500 hover:bg-amber-50 hover:text-amber-500 px-2 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all flex items-center gap-1 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600 text-zinc-400' : 'bg-slate-100 border-slate-400 text-slate-500'}`}>
+                        <button onClick={() => setShowReport(true)} title="Report a Bug" className={`border hover:border-amber-500 hover:bg-amber-50 hover:text-amber-500 px-2 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all flex items-center gap-1 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600 text-zinc-400' : 'bg-neutral-100 border-neutral-400 text-neutral-500'}`}>
                             🛠️ Bug
                         </button>
 
-                        <button onClick={() => setShowPrefs(true)} title="Preferences" className={`border hover:border-purple-500 hover:bg-purple-50 hover:text-purple-500 px-2 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600 text-zinc-400' : 'bg-slate-100 border-slate-400 text-slate-500'}`}>
+                        <button onClick={() => setShowPrefs(true)} title="Preferences" className={`border hover:border-purple-500 hover:bg-purple-50 hover:text-purple-500 px-2 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600 text-zinc-400' : 'bg-neutral-100 border-neutral-400 text-neutral-500'}`}>
                             ⚙ Prefs
                         </button>
 
                         <button
                             onClick={handleDownload}
                             disabled={downloading || progress === 100 || (!isAdmin && syncCd > 0)}
-                            className="bg-slate-100 border border-slate-400 hover:border-sky-500 hover:bg-slate-200 text-slate-700 px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all disabled:opacity-30 disabled:cursor-not-allowed shadow-xl relative overflow-hidden"
+                            className="bg-neutral-100 border border-neutral-400 hover:border-brand-500 hover:bg-neutral-200 text-neutral-700 px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all disabled:opacity-30 disabled:cursor-not-allowed shadow-xl relative overflow-hidden"
                         >
                             <div className="relative z-10">
                                 {downloading ? `Syncing ${Math.round(progress)}%...` : ((!isAdmin && syncCd > 0) ? `Wait ${syncCd}s` : '⟳ Sync DB')}
@@ -3845,35 +3951,35 @@ export default function App() {
 
                         {isAdmin && (
                             <>
-                                <button onClick={() => setShowSettings(true)} title="Admin Panel" className="bg-slate-100 border border-slate-400 hover:border-sky-500 hover:bg-slate-200 text-slate-600 px-3 py-1.5 rounded-lg text-lg transition-all shadow-sm">
+                                <button onClick={() => setShowSettings(true)} title="Admin Panel" className="bg-neutral-100 border border-neutral-400 hover:border-brand-500 hover:bg-neutral-200 text-neutral-600 px-3 py-1.5 rounded-lg text-lg transition-all shadow-sm">
                                     ⚙️
                                 </button>
                             </>
                         )}
                     </div>
-                    {lastSyncDate && <p className="text-slate-500 text-[10px] mt-1.5 font-mono font-bold tracking-wider">LATEST DB: {lastSyncDate}</p>}
-                    {funnyMsg && <p className={`text-[10px] mt-1 max-w-[250px] text-right font-mono animate-in slide-in-from-top-2 ${funnyMsg.includes('Failed') || funnyMsg.includes('offline') ? 'text-red-600 font-bold' : 'text-sky-600'}`}>{funnyMsg}</p>}
+                    {lastSyncDate && <p className="text-neutral-500 text-[10px] mt-1.5 font-mono font-bold tracking-wider">LATEST DB: {lastSyncDate}</p>}
+                    {funnyMsg && <p className={`text-[10px] mt-1 max-w-[250px] text-right font-mono animate-in slide-in-from-top-2 ${funnyMsg.includes('Failed') || funnyMsg.includes('offline') ? 'text-red-600 font-bold' : 'text-brand-600'}`}>{funnyMsg}</p>}
                 </div>
             </header>
 
             {/* Progress Bar */}
             {(progress > 0 && progress <= 100) && (
-                <div className="w-full max-w-4xl mb-4 bg-slate-200 rounded-full h-3 overflow-hidden border border-slate-300 relative shadow-inner animate-in fade-in slide-in-from-top-2">
+                <div className="w-full max-w-4xl mb-4 bg-neutral-200 rounded-full h-3 overflow-hidden border border-neutral-300 relative shadow-inner animate-in fade-in slide-in-from-top-2">
                     <div
-                        className={`h-full transition-all duration-300 ease-out ${progress === 100 ? 'bg-green-500' : 'bg-gradient-to-r from-sky-400 to-teal-500'}`}
+                        className={`h-full transition-all duration-300 ease-out ${progress === 100 ? 'bg-green-500' : 'bg-gradient-to-r from-brand-400 to-brand-500'}`}
                         style={{ width: `${progress}%` }}
                     />
-                    <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-slate-800 tracking-widest drop-shadow-md">
+                    <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-neutral-800 tracking-widest drop-shadow-md">
                         {Math.round(progress)}%
                     </span>
                 </div>
             )}
-            <main className={`w-full ${prefs.sidebarMode ? 'max-w-6xl' : 'max-w-4xl'} bg-slate-100/50 backdrop-blur-md border border-slate-300/80 rounded-2xl shadow-2xl overflow-hidden shadow-sky-900/10 mt-4`}>
+            <main className={`w-full ${prefs.sidebarMode ? 'max-w-6xl' : 'max-w-4xl'} bg-neutral-100 border border-neutral-300/80 rounded-2xl shadow-2xl overflow-hidden shadow-brand-900/10 mt-4`}>
                 {prefs.sidebarMode ? (
                     <div className="flex min-h-[600px]">
-                        <div className="w-48 shrink-0 border-r border-slate-400 bg-slate-50/80 overflow-y-auto custom-scrollbar flex flex-col py-2">
+                        <div className="w-48 shrink-0 border-r border-neutral-400 bg-neutral-50/80 overflow-y-auto custom-scrollbar flex flex-col py-2">
                             {CATEGORIES.map(category => (
-                                <button key={category} onClick={() => setActiveTab(category)} className={`px-4 py-3 text-left font-bold text-xs uppercase tracking-wider whitespace-nowrap transition-all ${activeTab === category ? 'text-sky-400 border-l-2 border-sky-400 bg-sky-500/5' : 'text-slate-600 hover:text-slate-700 hover:bg-slate-200/50'}`}>
+                                <button key={category} onClick={() => setActiveTab(category)} className={`px-4 py-3 text-left font-bold text-xs uppercase tracking-wider whitespace-nowrap transition-all ${activeTab === category ? 'text-brand-400 border-l-2 border-brand-400 bg-brand-500/5' : 'text-neutral-600 hover:text-neutral-700 hover:bg-neutral-200/50'}`}>
                                     {category}
                                 </button>
                             ))}
@@ -3884,9 +3990,9 @@ export default function App() {
                     </div>
                 ) : (
                     <>
-                        <div className="flex border-b border-slate-400 bg-slate-50/80 overflow-x-auto custom-scrollbar">
+                        <div className="flex border-b border-neutral-400 bg-neutral-50/80 overflow-x-auto custom-scrollbar">
                             {CATEGORIES.map(category => (
-                                <button key={category} onClick={() => setActiveTab(category)} className={`px-6 py-4 font-bold text-sm uppercase tracking-wider whitespace-nowrap transition-all flex-1 ${activeTab === category ? 'text-sky-400 border-b-2 border-sky-400 bg-sky-500/5' : 'text-slate-600 hover:text-slate-700 hover:bg-slate-200/50'}`}>
+                                <button key={category} onClick={() => setActiveTab(category)} className={`px-6 py-4 font-bold text-sm uppercase tracking-wider whitespace-nowrap transition-all flex-1 ${activeTab === category ? 'text-brand-400 border-b-2 border-brand-400 bg-brand-500/5' : 'text-neutral-600 hover:text-neutral-700 hover:bg-neutral-200/50'}`}>
                                     {category}
                                 </button>
                             ))}
@@ -3901,7 +4007,7 @@ export default function App() {
             {/* Chat Toggle Button */}
             <button
                 onClick={() => { setChatOpen(!chatOpen); if (!chatOpen) setChatUnread(0); }}
-                className={`fixed left-4 bottom-4 z-40 w-12 h-12 rounded-full shadow-lg transition-all duration-300 flex items-center justify-center ${chatOpen ? 'bg-sky-500 text-white scale-110' : (prefs.darkMode ? 'bg-zinc-700 text-zinc-200 hover:bg-zinc-600' : 'bg-slate-800 text-white hover:bg-slate-700')}`}
+                className={`fixed left-4 bottom-4 z-40 w-12 h-12 rounded-full shadow-lg transition-all duration-300 flex items-center justify-center ${chatOpen ? 'bg-brand-500 text-white scale-110' : (prefs.darkMode ? 'bg-zinc-700 text-zinc-200 hover:bg-zinc-600' : 'bg-neutral-800 text-white hover:bg-neutral-700')}`}
                 title="Messages"
             >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
@@ -3912,20 +4018,20 @@ export default function App() {
 
             {/* Chat Panel */}
             {chatOpen && (
-                <div className={`fixed left-4 bottom-20 z-40 w-80 sm:w-96 rounded-2xl shadow-2xl border flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 fade-in duration-300 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600' : 'bg-white border-slate-300'}`} style={{ maxHeight: '70vh' }}>
+                <div className={`fixed left-4 bottom-20 z-40 w-80 sm:w-96 rounded-2xl shadow-2xl border flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 fade-in duration-300 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600' : 'bg-white border-neutral-300'}`} style={{ maxHeight: '70vh' }}>
                     {/* Header */}
-                    <div className={`flex items-center justify-between px-4 py-3 border-b ${prefs.darkMode ? 'border-zinc-600 bg-zinc-900' : 'border-slate-200 bg-slate-50'}`}>
+                    <div className={`flex items-center justify-between px-4 py-3 border-b ${prefs.darkMode ? 'border-zinc-600 bg-zinc-900' : 'border-neutral-200 bg-neutral-50'}`}>
                         <div className="flex items-center gap-2">
                             {isAdmin && chatSelectedUser && (
-                                <button onClick={() => { setChatSelectedUser(null); setChatMessages([]); }} className="text-sky-500 hover:text-sky-400 mr-1">
+                                <button onClick={() => { setChatSelectedUser(null); setChatMessages([]); }} className="text-brand-500 hover:text-brand-400 mr-1">
                                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
                                 </button>
                             )}
-                            <span className={`text-sm font-extrabold uppercase tracking-wider ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>
+                            <span className={`text-sm font-extrabold uppercase tracking-wider ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>
                                 {isAdmin ? (chatSelectedUser || 'Messages') : 'Chat with Admin'}
                             </span>
                         </div>
-                        <button onClick={() => setChatOpen(false)} className="text-slate-400 hover:text-red-500 font-bold text-lg transition-colors">✕</button>
+                        <button onClick={() => setChatOpen(false)} className="text-neutral-400 hover:text-red-500 font-bold text-lg transition-colors">✕</button>
                     </div>
 
                     {/* Body */}
@@ -3934,31 +4040,31 @@ export default function App() {
                         <div className="flex-1 overflow-y-auto custom-scrollbar" style={{ maxHeight: '50vh' }}>
                             {/* New Message: show all registered non-admin users */}
                             {(() => {
-                                const existingNames = new Set(chatUsers.map((u: any) => u.name));
-                                const allNonAdmin = usersList.filter((u: any) => u.role !== 'admin');
+                                const existingNames = new Set(chatUsers.map((u: ChatUser) => u.name));
+                                const allNonAdmin = usersList.filter((u) => u.role !== 'admin');
                                 const combined = [
                                     ...chatUsers,
-                                    ...allNonAdmin.filter((u: any) => !existingNames.has(u.name)).map((u: any) => ({ name: u.name, unread: 0, lastMessage: '', lastTs: 0, isNew: true }))
+                                    ...allNonAdmin.filter((u) => !existingNames.has(u.name)).map((u) => ({ name: u.name, unread: 0, lastMessage: '', lastTs: 0, isNew: true }))
                                 ];
                                 if (combined.length === 0) return (
-                                    <div className={`p-8 text-center ${prefs.darkMode ? 'text-zinc-500' : 'text-slate-400'}`}>
+                                    <div className={`p-8 text-center ${prefs.darkMode ? 'text-zinc-500' : 'text-neutral-400'}`}>
                                         <p className="text-sm font-mono">No users available</p>
                                     </div>
                                 );
-                                return combined.map((u: any) => (
-                                    <button key={u.name} onClick={() => setChatSelectedUser(u.name)} className={`w-full text-left px-4 py-3 border-b transition-colors flex items-center gap-3 ${prefs.darkMode ? 'border-zinc-700 hover:bg-zinc-700' : 'border-slate-100 hover:bg-slate-50'}`}>
-                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${prefs.darkMode ? 'bg-sky-900 text-sky-300' : 'bg-sky-100 text-sky-600'}`}>
+                                return combined.map((u: ChatUser) => (
+                                    <button key={u.name} onClick={() => setChatSelectedUser(u.name)} className={`w-full text-left px-4 py-3 border-b transition-colors flex items-center gap-3 ${prefs.darkMode ? 'border-zinc-700 hover:bg-zinc-700' : 'border-neutral-100 hover:bg-neutral-50'}`}>
+                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${prefs.darkMode ? 'bg-brand-900 text-brand-300' : 'bg-brand-100 text-brand-600'}`}>
                                             {u.name.charAt(0).toUpperCase()}
                                         </div>
                                         <div className="flex-1 min-w-0">
                                             <div className="flex justify-between items-center">
-                                                <span className={`text-sm font-bold truncate ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>{u.name}</span>
+                                                <span className={`text-sm font-bold truncate ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>{u.name}</span>
                                                 <div className="flex items-center gap-1">
                                                     {u.isNew && <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded ${prefs.darkMode ? 'bg-emerald-900 text-emerald-300' : 'bg-emerald-100 text-emerald-600'}`}>NEW</span>}
                                                     {u.unread > 0 && <span className="w-5 h-5 bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center">{u.unread}</span>}
                                                 </div>
                                             </div>
-                                            <p className={`text-[10px] truncate font-mono ${prefs.darkMode ? 'text-zinc-500' : 'text-slate-400'}`}>{u.lastMessage || (u.isNew ? 'Start a conversation' : 'No messages')}</p>
+                                            <p className={`text-[10px] truncate font-mono ${prefs.darkMode ? 'text-zinc-500' : 'text-neutral-400'}`}>{u.lastMessage || (u.isNew ? 'Start a conversation' : 'No messages')}</p>
                                         </div>
                                     </button>
                                 ));
@@ -3969,19 +4075,19 @@ export default function App() {
                         <>
                             <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2" style={{ maxHeight: '45vh' }}>
                                 {chatMessages.length === 0 ? (
-                                    <div className={`p-8 text-center ${prefs.darkMode ? 'text-zinc-500' : 'text-slate-400'}`}>
+                                    <div className={`p-8 text-center ${prefs.darkMode ? 'text-zinc-500' : 'text-neutral-400'}`}>
                                         <p className="text-sm font-mono">No messages yet. Say hi!</p>
                                     </div>
-                                ) : chatMessages.map((m: any, i: number) => {
+                                ) : chatMessages.map((m: ChatMessage, i: number) => {
                                     const isMine = m.from === (isAdmin ? 'Admin' : userName);
                                     return (
                                         <div key={i} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
-                                            <div className={`max-w-[75%] px-3 py-2 rounded-xl text-[13px] leading-relaxed ${isMine ? 'bg-sky-500 text-white rounded-br-sm' : (prefs.darkMode ? 'bg-zinc-700 text-zinc-200 rounded-bl-sm' : 'bg-slate-200 text-slate-800 rounded-bl-sm')}`}>
+                                            <div className={`max-w-[75%] px-3 py-2 rounded-xl text-[13px] leading-relaxed ${isMine ? 'bg-brand-500 text-white rounded-br-sm' : (prefs.darkMode ? 'bg-zinc-700 text-zinc-200 rounded-bl-sm' : 'bg-neutral-200 text-neutral-800 rounded-bl-sm')}`}>
                                                 <p className="break-words">{m.text}</p>
-                                                <p className={`text-[8px] mt-0.5 flex items-center gap-1 ${isMine ? 'text-sky-200' : (prefs.darkMode ? 'text-zinc-500' : 'text-slate-400')}`}>
+                                                <p className={`text-[8px] mt-0.5 flex items-center gap-1 ${isMine ? 'text-brand-200' : (prefs.darkMode ? 'text-zinc-500' : 'text-neutral-400')}`}>
                                                     {new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                                     {isAdmin && isMine && (
-                                                        <span className={`ml-0.5 ${m.read ? 'text-sky-100' : 'text-sky-300/50'}`} title={m.read ? 'Seen' : 'Delivered'}>
+                                                        <span className={`ml-0.5 ${m.read ? 'text-brand-100' : 'text-brand-300/50'}`} title={m.read ? 'Seen' : 'Delivered'}>
                                                             {m.read ? '✓✓' : '✓'}
                                                         </span>
                                                     )}
@@ -3993,16 +4099,16 @@ export default function App() {
                                 <div ref={chatEndRef} />
                             </div>
                             {/* Input */}
-                            <div className={`flex gap-2 p-3 border-t ${prefs.darkMode ? 'border-zinc-600' : 'border-slate-200'}`}>
+                            <div className={`flex gap-2 p-3 border-t ${prefs.darkMode ? 'border-zinc-600' : 'border-neutral-200'}`}>
                                 <input
                                     type="text"
                                     value={chatInput}
                                     onChange={e => setChatInput(e.target.value)}
                                     onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } }}
                                     placeholder="Type a message..."
-                                    className={`flex-1 px-3 py-2 rounded-xl text-sm outline-none border ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 text-zinc-100 placeholder:text-zinc-500' : 'bg-slate-100 border-slate-300 text-slate-800 placeholder:text-slate-400'}`}
+                                    className={`flex-1 px-3 py-2 rounded-xl text-sm outline-none border ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 text-zinc-100 placeholder:text-zinc-500' : 'bg-neutral-100 border-neutral-300 text-neutral-800 placeholder:text-neutral-400'}`}
                                 />
-                                <button onClick={sendChat} disabled={chatSending || !chatInput.trim()} className="px-3 py-2 bg-sky-500 text-white rounded-xl hover:bg-sky-400 transition-colors disabled:opacity-50">
+                                <button onClick={sendChat} disabled={chatSending || !chatInput.trim()} className="px-3 py-2 bg-brand-500 text-white rounded-xl hover:bg-brand-400 transition-colors disabled:opacity-50">
                                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>
                                 </button>
                             </div>
@@ -4014,7 +4120,7 @@ export default function App() {
             {/* Notes Toggle Button */}
             <button
                 onClick={() => setNotesOpen(!notesOpen)}
-                className={`fixed right-0 top-1/2 -translate-y-1/2 z-40 px-1.5 py-4 rounded-l-lg shadow-lg transition-all duration-300 ${notesOpen ? 'bg-sky-500 text-white translate-x-0' : 'bg-slate-800 text-white hover:bg-slate-700'}`}
+                className={`fixed right-0 top-1/2 -translate-y-1/2 z-40 px-1.5 py-4 rounded-l-lg shadow-lg transition-all duration-300 ${notesOpen ? 'bg-brand-500 text-white translate-x-0' : 'bg-neutral-800 text-white hover:bg-neutral-700'}`}
                 style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}
                 title="Toggle Notes"
             >
@@ -4022,40 +4128,40 @@ export default function App() {
             </button>
 
             {/* Notes Panel */}
-            <div className={`fixed right-0 top-0 h-full w-80 bg-white border-l border-slate-300 shadow-2xl z-30 transition-transform duration-300 ease-in-out flex flex-col ${notesOpen ? 'translate-x-0' : 'translate-x-full'}`}>
-                <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50">
+            <div className={`fixed right-0 top-0 h-full w-80 bg-white border-l border-neutral-300 shadow-2xl z-30 transition-transform duration-300 ease-in-out flex flex-col ${notesOpen ? 'translate-x-0' : 'translate-x-full'}`}>
+                <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-200 bg-neutral-50">
                     <div className="flex items-center gap-2">
-                        <span className="text-sm font-extrabold text-slate-800 uppercase tracking-wider">📝 My Notes</span>
-                        {notesSaving && <span className="text-[9px] text-sky-500 font-mono animate-pulse">Saving...</span>}
+                        <span className="text-sm font-extrabold text-neutral-800 uppercase tracking-wider">📝 My Notes</span>
+                        {notesSaving && <span className="text-[9px] text-brand-500 font-mono animate-pulse">Saving...</span>}
                         {!notesSaving && notesLoaded && <span className="text-[9px] text-green-500 font-mono">✓ Saved</span>}
                     </div>
-                    <button onClick={() => setNotesOpen(false)} className="text-slate-400 hover:text-red-500 font-bold text-lg transition-colors">✕</button>
+                    <button onClick={() => setNotesOpen(false)} className="text-neutral-400 hover:text-red-500 font-bold text-lg transition-colors">✕</button>
                 </div>
                 <textarea
                     value={notesContent}
                     onChange={e => handleNotesChange(e.target.value)}
                     placeholder="Paste recurring ads, notes, reminders here...&#10;&#10;Auto-saves as you type."
-                    className="flex-1 p-4 text-sm text-slate-800 font-mono resize-none outline-none bg-white placeholder:text-slate-400"
+                    className="flex-1 p-4 text-sm text-neutral-800 font-mono resize-none outline-none bg-white placeholder:text-neutral-400"
                     spellCheck={false}
                 />
-                <div className="px-4 py-2 border-t border-slate-200 bg-slate-50">
-                    <p className="text-[9px] text-slate-400 font-mono text-center">Your notes are saved per account and sync across devices.</p>
+                <div className="px-4 py-2 border-t border-neutral-200 bg-neutral-50">
+                    <p className="text-[9px] text-neutral-400 font-mono text-center">Your notes are saved per account and sync across devices.</p>
                 </div>
             </div>
 
             {/* Cookie Consent Banner */}
             {cookieConsent === null && (
                 <div className="fixed bottom-0 left-0 right-0 z-50 p-4 animate-in slide-in-from-bottom-4 duration-500">
-                    <div className={`max-w-2xl mx-auto rounded-2xl shadow-2xl border p-5 flex flex-col sm:flex-row items-center gap-4 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600' : 'bg-white border-slate-300'}`}>
+                    <div className={`max-w-2xl mx-auto rounded-2xl shadow-2xl border p-5 flex flex-col sm:flex-row items-center gap-4 ${prefs.darkMode ? 'bg-zinc-800 border-zinc-600' : 'bg-white border-neutral-300'}`}>
                         <div className="flex-1">
-                            <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-slate-800'}`}>🍪 Cookie Notice</p>
-                            <p className={`text-[11px] mt-1 ${prefs.darkMode ? 'text-zinc-400' : 'text-slate-500'}`}>We use cookies and localStorage to save your preferences, session, and notes.</p>
+                            <p className={`text-sm font-bold ${prefs.darkMode ? 'text-zinc-100' : 'text-neutral-800'}`}>🍪 Cookie Notice</p>
+                            <p className={`text-[11px] mt-1 ${prefs.darkMode ? 'text-zinc-400' : 'text-neutral-500'}`}>We use cookies and localStorage to save your preferences, session, and notes.</p>
                         </div>
                         <div className="flex gap-2">
-                            <button onClick={() => { setCookieConsent('rejected'); localStorage.setItem('cookieConsent', 'rejected'); }} className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all border ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 text-zinc-300 hover:bg-zinc-600' : 'bg-slate-100 border-slate-300 text-slate-600 hover:bg-slate-200'}`}>
+                            <button onClick={() => { setCookieConsent('rejected'); localStorage.setItem('cookieConsent', 'rejected'); }} className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all border ${prefs.darkMode ? 'bg-zinc-700 border-zinc-600 text-zinc-300 hover:bg-zinc-600' : 'bg-neutral-100 border-neutral-300 text-neutral-600 hover:bg-neutral-200'}`}>
                                 Reject
                             </button>
-                            <button onClick={() => { setCookieConsent('accepted'); localStorage.setItem('cookieConsent', 'accepted'); }} className="px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider bg-sky-500 text-white hover:bg-sky-400 transition-all shadow-lg">
+                            <button onClick={() => { setCookieConsent('accepted'); localStorage.setItem('cookieConsent', 'accepted'); }} className="px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider bg-brand-500 text-white hover:bg-brand-400 transition-all shadow-lg">
                                 Accept
                             </button>
                         </div>

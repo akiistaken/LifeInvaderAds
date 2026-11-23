@@ -1,0 +1,37 @@
+# Build context: repository root (.)
+FROM node:24-alpine AS builder
+
+WORKDIR /app
+
+# Install workspace dependencies using root lockfile
+COPY package.json package-lock.json ./
+COPY web/package.json ./web/package.json
+RUN npm ci
+
+# Copy shared root files imported by web + web source
+COPY car_names.js car_name_changes.json clothing_data.js config.json ./
+COPY web ./web
+
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN npm --workspace=web run build
+
+FROM node:24-alpine AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV PORT=3000
+ENV HOSTNAME=0.0.0.0
+
+# Copy standalone Next.js output, static chunks, and public assets
+COPY --from=builder /app/web/.next/standalone ./
+COPY --from=builder /app/web/.next/static ./web/.next/static
+COPY --from=builder /app/web/public ./web/public
+
+# Run from /app/web so process.cwd()/public/logo.png resolves for PDF generation
+WORKDIR /app/web
+
+EXPOSE 3000
+
+CMD ["node", "server.js"]
