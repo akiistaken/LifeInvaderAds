@@ -17,11 +17,26 @@ first startup it copies the bundled item, template, policy, and configuration
 files into `auth-server/data`, so a remote data sync is not needed to get started.
 Existing data files are preserved on subsequent starts.
 
-On Windows, double-click **start-app.bat** to install missing dependencies,
-prepare a production build, start both servers, and open the app. Keep its
-console window open; press Ctrl+C to stop both servers. The first launch builds
+On Windows, the easiest way to run the app is the desktop launcher:
+
+1. Double-click **build-launcher.bat** once. It creates `LifeInvader.exe` in the
+   project folder using the C# compiler built into Windows (nothing to install).
+2. Double-click **LifeInvader.exe**. A loading screen shows each startup step
+   (dependency install and build on first launch), then the app opens in your
+   browser and the launcher moves to the system tray. No console window is shown.
+
+Right-click the tray icon to open the app, see its status, restart the servers,
+view logs (`logs/launcher.log`), or quit. Left-click opens the app. Starting
+`LifeInvader.exe` again while it's running just opens the app, and if the
+servers are already running from another window it reuses them. If startup
+fails, the loading screen shows the error with Retry and View Logs buttons.
+Quitting, or ending the launcher in Task Manager, also stops both servers.
+Re-run **build-launcher.bat** after changing `scripts/launcher/Launcher.cs`.
+
+**start-app.bat** remains as a console fallback: it does the same startup in a
+console window; keep it open and press Ctrl+C to stop both servers. The first launch builds
 the app; later launches reuse the build until source files or build configuration
-change. Close any existing development server before using the launcher.
+change.
 
 For use alongside a game, use this launcher instead of `npm run dev`. The app
 pauses chat, sync-status checks, and UI timers when its tab is hidden or Chrome

@@ -123,7 +123,7 @@ function formatPrice(val: string, category: string, propType?: string, action: s
     // Real Estate & Business Negotiable Rules
     if (category === 'House Ads') {
         if (propType === 'house' && num < 1000000 && !action.toLowerCase().includes('rent')) return 'Negotiable';
-        if (propType === 'apartment' && num < 1000000 && !action.toLowerCase().includes('rent')) return 'Negotiable';
+        if (propType === 'apartment' && num < 500000 && !action.toLowerCase().includes('rent')) return 'Negotiable';
     } else if (category !== 'Business Ads') {
         if (num >= 1000000000) return 'Negotiable';
     }
@@ -1314,7 +1314,7 @@ function DatingForm() {
     const templates = [
         "Looking for a family.",
         "Looking for family members.",
-        "Looking for family friends.",
+        "Looking for family diplomacy.",
         "Looking for friends.",
         "Looking for a friend.",
         "Looking for a wife.",

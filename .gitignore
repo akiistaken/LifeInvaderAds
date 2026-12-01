@@ -21,3 +21,6 @@ auth-server/sessions.json
 lint-results.json
 __pycache__/
 *.pyc
+logs/
+scripts/launcher/obj/
+LifeInvader.exe
