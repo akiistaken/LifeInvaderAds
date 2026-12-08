@@ -24,3 +24,7 @@ __pycache__/
 logs/
 scripts/launcher/obj/
 LifeInvader.exe
+.wrangler/
+.dev.vars
+worker/seed.sql
+worker/dist/

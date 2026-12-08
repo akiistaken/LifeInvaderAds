@@ -1,0 +1,52 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lifeinvader-ads",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    {
+      "pattern": "li.joblessdevs.space",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./web/out",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lifeinvader-db",
+      "database_id": "a9c91531-a85c-46eb-9de6-252e85bd97a9",
+      "migrations_dir": "worker/migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "vars": {
+    // Optional: set to "owner/repo" (e.g. "galaxy338/LI") to let the in-app Sync button
+    // dispatch .github/workflows/sync-data.yml on the Free plan.
+    "GITHUB_SYNC_REPO": "",
+    "GITHUB_SYNC_WORKFLOW": "sync-data.yml",
+    "GITHUB_SYNC_REF": "main"
+  }
+  // Secrets (never commit; set with `npx wrangler secret put <NAME>`):
+  // - DISCORD_WEBHOOK   (optional Discord notifications for registrations & bug reports)
+  // - SYNC_SECRET       (shared secret for POST /api/auth/admin/ingest-data)
+  // - GITHUB_SYNC_TOKEN (optional GitHub PAT with Actions:write to trigger sync-data.yml)
+}

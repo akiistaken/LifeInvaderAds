@@ -28,7 +28,17 @@
     "dev:web": "cd web && npm run dev",
     "dev:auth": "cd auth-server && npm start",
     "build": "cd web && npm run build",
+    "build:cf": "node -e \"const fs=require('fs');const cp=require('child_process');fs.rmSync('web/.next',{recursive:true,force:true});cp.execSync('npm run build --workspace web',{stdio:'inherit',env:{...process.env,CLOUDFLARE_BUILD:'1'}})\"",
     "start": "cd web && npm run start",
+    "cf:types": "wrangler types",
+    "cf:typecheck": "tsc --noEmit -p worker/tsconfig.json",
+    "cf:db:migrate:local": "wrangler d1 migrations apply lifeinvader-db --local",
+    "cf:db:migrate:remote": "wrangler d1 migrations apply lifeinvader-db --remote",
+    "cf:db:seed:local": "node scripts/seed-d1.mjs --local",
+    "cf:db:seed:remote": "node scripts/seed-d1.mjs --remote",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "npm run build:cf && wrangler deploy",
+    "cf:sync": "node scripts/push-sync-to-cf.mjs",
     "refresh": "node fetch_data.js && node parse_items.js",
     "install:all": "npm install && cd web && npm install && cd ../auth-server && npm install"
   },
@@ -38,6 +48,7 @@
   },
   "devDependencies": {
     "concurrently": "^10.0.5",
-    "next": "16.2.0"
+    "next": "16.2.0",
+    "wrangler": "^4.171.1"
   }
 }

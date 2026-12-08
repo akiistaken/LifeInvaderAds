@@ -1,0 +1,6 @@
+# Copy to `.dev.vars` (gitignored) for local `npm run cf:dev` testing.
+# In production, set these with: npx wrangler secret put <NAME>
+
+DISCORD_WEBHOOK=
+SYNC_SECRET=change-me-local-sync-secret
+GITHUB_SYNC_TOKEN=

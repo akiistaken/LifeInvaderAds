@@ -3,6 +3,7 @@
 import { useState, useMemo, useEffect, useRef, useEffectEvent, createRef, memo } from 'react';
 import Image from 'next/image';
 import { errorMessage } from '@/lib/errors';
+import { downloadDocumentPdf } from '@/lib/pdf-generator';
 import { useBrowserPolling } from '@/lib/use-browser-polling';
 import { retainUnchangedRecords } from '@/lib/browser-polling';
 import bundledCarNameChanges from '../../../car_name_changes.json';
@@ -1996,29 +1997,16 @@ function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
                             <button
                                 onClick={async () => {
                                     try {
-                                        const res = await fetch('/api/generate-pdf', {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json' },
-                                            body: JSON.stringify({
-                                                type: 'invoice',
-                                                customerName,
-                                                employeeName,
-                                                invoiceNumber,
-                                                cart: managerCart.map(s => ({ name: s.name, qty: s.qty, price: s.price })),
-                                                subtotal: managerSubtotal,
-                                                tax: managerTax,
-                                                total: managerTotal,
-                                                date: getCurrentDate(),
-                                            }),
+                                        await downloadDocumentPdf('invoice', {
+                                            customerName,
+                                            employeeName,
+                                            invoiceNumber,
+                                            cart: managerCart.map(s => ({ name: s.name, qty: s.qty, price: s.price })),
+                                            subtotal: managerSubtotal,
+                                            tax: managerTax,
+                                            total: managerTotal,
+                                            date: getCurrentDate(),
                                         });
-                                        if (!res.ok) throw new Error('PDF generation failed');
-                                        const blob = await res.blob();
-                                        const url = URL.createObjectURL(blob);
-                                        const a = document.createElement('a');
-                                        a.href = url;
-                                        a.download = (customerName || 'Client') + ' Invoice.pdf';
-                                        a.click();
-                                        URL.revokeObjectURL(url);
                                     } catch (e) { alert('Failed to generate PDF: ' + (e as Error).message); }
                                 }}
                                 className="bg-brand-500 hover:bg-brand-400 text-white px-4 py-2 rounded-lg font-bold shadow-lg transition-all flex items-center gap-2"
@@ -2153,26 +2141,13 @@ function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
                             <button
                                 onClick={async () => {
                                     try {
-                                        const res = await fetch('/api/generate-pdf', {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json' },
-                                            body: JSON.stringify({
-                                                type: 'contract',
-                                                customerName,
-                                                employeeName,
-                                                cart: managerCart.map(s => ({ name: s.name, qty: s.qty, price: s.price })),
-                                                subtotal: managerSubtotal,
-                                                date: getCurrentDate(),
-                                            }),
+                                        await downloadDocumentPdf('contract', {
+                                            customerName,
+                                            employeeName,
+                                            cart: managerCart.map(s => ({ name: s.name, qty: s.qty, price: s.price })),
+                                            subtotal: managerSubtotal,
+                                            date: getCurrentDate(),
                                         });
-                                        if (!res.ok) throw new Error('PDF generation failed');
-                                        const blob = await res.blob();
-                                        const url = URL.createObjectURL(blob);
-                                        const a = document.createElement('a');
-                                        a.href = url;
-                                        a.download = (customerName || 'Client') + ' Contract.pdf';
-                                        a.click();
-                                        URL.revokeObjectURL(url);
                                     } catch (e) { alert('Failed to generate PDF: ' + (e as Error).message); }
                                 }}
                                 className="bg-brand-500 hover:bg-brand-400 text-white px-4 py-2 rounded-lg font-bold shadow-lg transition-all flex items-center gap-2"
@@ -2432,21 +2407,16 @@ function RejectionsForm() {
 }
 
 // ------------- AUTH SERVER CONFIG -------------
-// Proxy through same-origin API route to avoid HTTPS→HTTP mixed content block
+// Use same-origin /api/auth (handled by Cloudflare Worker in prod, or Next.js rewrites locally)
 const AUTH_PROXY = '/api/auth';
-const DIRECT_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:4032';
+const DIRECT_URL = process.env.NEXT_PUBLIC_API_URL || '';
 
 async function authFetch(endpoint: string, options: RequestInit = {}) {
-    const isLocal = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     const token = typeof window !== 'undefined' ? localStorage.getItem('authToken') : null;
     const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as Record<string, string> || {}) };
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    // For direct ping on localhost, we can try to skip the proxy if it's just a health check
-    // However, for consistency and avoiding CORS issues even on local, we stay with proxy
-    // UNLESS it's a performance.now() ping where we want accuracy.
-    const url = (isLocal && endpoint === '/health') ? `${DIRECT_URL}${endpoint}` : `${AUTH_PROXY}${endpoint}`;
-
+    const url = `${AUTH_PROXY}${endpoint}`;
     const res = await fetch(url, { ...options, headers });
     return res;
 }
@@ -2902,7 +2872,9 @@ export default function App() {
         (async () => {
             let mismatch = false;
             try {
-                const healthRes = await fetch(`${DIRECT_URL}/health`, { method: 'GET', mode: 'cors' }).catch(() => authFetch('/health'));
+                const healthRes = DIRECT_URL
+                    ? await fetch(`${DIRECT_URL}/health`, { method: 'GET', mode: 'cors' }).catch(() => authFetch('/health'))
+                    : await authFetch('/health');
                 if (healthRes.ok) {
                     const h = await healthRes.json();
                     if (h.apiVersion !== undefined && h.apiVersion !== CLIENT_API_VERSION) {
@@ -2997,12 +2969,12 @@ export default function App() {
     useBrowserPolling(async (signal) => {
         const start = performance.now();
         try {
-            // Direct ping bypasses the Vercel proxy for accuracy
-            const pingUrl = `${DIRECT_URL}/sync/status`;
-            const res = await fetch(pingUrl, { method: 'GET', mode: 'cors', signal }).catch((err) => {
-                if (signal.aborted) throw err;
-                return authFetch('/sync/status', { signal });
-            });
+            const res = DIRECT_URL
+                ? await fetch(`${DIRECT_URL}/sync/status`, { method: 'GET', mode: 'cors', signal }).catch((err) => {
+                    if (signal.aborted) throw err;
+                    return authFetch('/sync/status', { signal });
+                })
+                : await authFetch('/sync/status', { signal });
 
             if (!res.ok) {
                 throw new Error(`Server status ${res.status}`);
