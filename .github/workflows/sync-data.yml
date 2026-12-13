@@ -1,10 +1,12 @@
 name: Sync Spreadsheets to Cloudflare D1
 
+# Manual fallback only. Scheduled syncs (every 6h) and the in-app Sync DB
+# button now run natively inside the Cloudflare Worker
+# (syncDatasetsFromGoogleSheets in worker/src/index.ts) — no Actions run
+# is created for those. This workflow remains for emergencies via
+# scripts/push-sync-to-cf.mjs -> POST /admin/ingest-data.
 on:
   workflow_dispatch:
-  schedule:
-    # Refresh datasets every 6 hours automatically
-    - cron: '0 */6 * * *'
 
 jobs:
   sync:

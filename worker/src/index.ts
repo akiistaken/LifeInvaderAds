@@ -297,6 +297,466 @@ function buildDatasetWriteBatch(
     return stmts;
 }
 
+// ── Native Google Sheets sync ──────────────────────────────────────────────
+// Fetches every tab of the configured spreadsheets directly from Google
+// (gviz JSON export), extracts the same datasets the old GitHub Actions
+// pipeline produced from the XLSX exports, and writes them to D1.
+// Tab titles below are the *Google* titles. They differ from the XLSX sheet
+// names in a few places because Excel forbids '/' in sheet names, so the
+// XLSX export strips it ('24/7 Store' -> '247 Store', 'Misc / Own Business'
+// -> 'Misc  Own Business', 'BOATS/PLANES/HELICOPTERS' ->
+// 'BOATSPLANESHELICOPTERS', 'Business/Offices' -> 'BusinessOffices').
+// Datasets are stored under the legacy XLSX-mangled keys so nothing
+// downstream (frontend categories etc.) changes. If a tab is renamed in
+// Google Sheets, update the title here or that tab's fetch will fall back
+// to the first sheet — the sanity guards in syncDatasetsFromGoogleSheets
+// exist to catch exactly that.
+const SYNC_TEMPLATES_TITLES = [
+    'Amusement Park', 'ATM', '24/7 Store', 'Ammunition Store', 'Bars',
+    'Car Sharing', 'Car Wash', 'Clothing Store', 'Chip Tuning',
+    'Electrical Station', 'Furniture', 'Farm', 'Family', 'Gas Station',
+    'Hair Salon', 'Jewelry Store', 'Juice Shop', 'Law Firm', 'Office',
+    'Misc / Own Business', 'Oil Well', 'Organisation', 'Shooting clubs',
+    'Pet Shop', 'Parking', 'Tattoo Parlor', 'Service Station', 'Taxi Cab',
+    'Warehouse',
+];
+const SYNC_CARS_TITLES = [
+    'CARS', 'Car Name Changed', 'BOATS/PLANES/HELICOPTERS', 'MOTORCYCLES',
+    'ITEMS', 'CLOTHING LIST', 'CLOTHING CLASSIFICATION GUIDE',
+];
+const SYNC_MANAGER_TITLES = [
+    'Individuals', 'Business/Offices', 'Long Term Clients', 'Organisations',
+    'Invaiders', 'Political Parties', 'Families', 'Parties',
+    'Southside Influencers',
+];
+const SYNC_STORE_KEYS: Record<string, string> = {
+    '24/7 Store': '247 Store',
+    'Misc / Own Business': 'Misc  Own Business',
+    'BOATS/PLANES/HELICOPTERS': 'BOATSPLANESHELICOPTERS',
+    'Business/Offices': 'BusinessOffices',
+};
+// Fallbacks matching the repo config.json, used when the admin-configured
+// URLs in D1 config are missing fields.
+const SYNC_DEFAULT_IDS = {
+    doc1: '1YT0tHQ1QmIfI50ABNL7yinwjt7htJPCBanGb6MCtbj8',
+    templates: '1ZyY6Ra1B8LECTRPu55vEtd7_LYCcucnHcqkKdbfSfoI',
+    cars: '1JRnWPhrh3ZoObE0RFnsdMJr53AyLld0-cgARPKMyB2I',
+    manager: '18-GQo3-KdcVHGJwlwa0TrmwkxLPmDDTHxDz4HR8FUAc',
+};
+
+type SheetCell = string | number | boolean | null;
+type SheetMatrix = SheetCell[][];
+type GvizCell = { v?: unknown; f?: string } | null;
+type GvizTable = {
+    cols?: { label?: string }[];
+    rows?: { c?: GvizCell[] }[];
+};
+
+function excelSerial(y: number, m: number, d: number): number {
+    return Math.round(Date.UTC(y, m - 1, d) / 86400000) + 25569;
+}
+
+// Templates expiry cells that are real dates come back from gviz JSON as
+// Date(...) values (handled in jsonCellValue). Text cells holding a slash
+// date ('23/09/2026', '05/10/2026') were serialised as Excel serials by the
+// old XLSX pipeline, so convert them back. Disambiguation: a first segment
+// > 12 must be the day; otherwise assume MM/DD (Sheets' default locale) —
+// this matches the serials the XLSX export produced for the live sheets.
+function slashDateToSerial(t: string): number | null {
+    const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    let y = Number(m[3]);
+    if (y < 100) y += 2000;
+    const day = a > 12 ? a : b;
+    const month = a > 12 ? b : a;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return excelSerial(y, month, day);
+}
+
+function isEmptySheetRow(row: SheetCell[] | undefined): boolean {
+    return !row || row.every((c) => c === null || c === undefined || String(c).trim() === '');
+}
+
+function rtrimSheetRow(row: SheetCell[]): SheetCell[] {
+    let last = -1;
+    for (let i = row.length - 1; i >= 0; i--) {
+        const v = row[i];
+        if (!(v === null || v === undefined || String(v).trim() === '')) { last = i; break; }
+    }
+    return last < 0 ? [] : row.slice(0, last + 1);
+}
+
+// Keep the header row, drop trailing empty rows and interior empty rows
+// (SheetJS sheet_to_json pads sheets with empty rows that the frontend
+// extraction ignores; keeping them only bloats the stored JSON).
+function trimSheetMatrix(rows: SheetMatrix): SheetMatrix {
+    let last = -1;
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (!isEmptySheetRow(rows[i])) { last = i; break; }
+    }
+    if (last < 0) return [];
+    const out: SheetMatrix = [rtrimSheetRow(rows[0])];
+    for (let i = 1; i <= last; i++) {
+        if (!isEmptySheetRow(rows[i])) out.push(rtrimSheetRow(rows[i]));
+    }
+    return out;
+}
+
+function jsonCellValue(cell: GvizCell, formatted: boolean, templateDates: boolean): SheetCell {
+    if (!cell) return null;
+    const raw: unknown = formatted && cell.f !== undefined ? cell.f : cell.v;
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === 'string') {
+        const dm = raw.match(/^Date\((\d+),(\d+),(\d+)/);
+        if (dm) return excelSerial(Number(dm[1]), Number(dm[2]) + 1, Number(dm[3]));
+        if (templateDates) {
+            const serial = slashDateToSerial(raw.trim());
+            if (serial !== null) return serial;
+        }
+        return raw;
+    }
+    if (typeof raw === 'number' || typeof raw === 'boolean') return raw;
+    return String(raw);
+}
+
+function coerceLabelCell(label: string | undefined): SheetCell {
+    if (label === undefined || label === null) return '';
+    const t = String(label).trim();
+    if (t !== '' && /^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+    return label;
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 30000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { redirect: 'follow', signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function fetchSheetMatrix(
+    spreadsheetId: string,
+    googleTitle: string,
+    opts: { formatted: boolean; templateDates: boolean }
+): Promise<SheetMatrix> {
+    const url = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(googleTitle)}`;
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) {
+        throw new Error(`Failed to fetch sheet "${googleTitle}" (HTTP ${res.status})`);
+    }
+    const text = await res.text();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+        throw new Error(`Unexpected response for sheet "${googleTitle}"`);
+    }
+    const payload = JSON.parse(text.slice(start, end + 1)) as { table?: GvizTable };
+    const table = payload.table;
+    if (!table || !Array.isArray(table.rows)) {
+        throw new Error(`Unexpected gviz response for sheet "${googleTitle}"`);
+    }
+    const labelRow: SheetCell[] = (table.cols || []).map((c) => coerceLabelCell(c.label));
+    const rows: SheetMatrix = table.rows.map((r) => (r.c || []).map((cell) => jsonCellValue(cell, opts.formatted, opts.templateDates)));
+    return trimSheetMatrix([labelRow, ...rows]);
+}
+
+function normalizeCarName(name: string): string {
+    return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function extractCarNameChanges(sheets: Record<string, SheetMatrix>): Record<string, string> {
+    const changes: Record<string, string> = {};
+    for (const rows of Object.values(sheets)) {
+        if (!Array.isArray(rows)) continue;
+        const headerIndex = rows.findIndex((row) => Array.isArray(row) && row.some((cell) => typeof cell === 'string' && normalizeCarName(cell) === 'old car name'));
+        if (headerIndex < 0) continue;
+        const headers = rows[headerIndex];
+        const columns: number[] = [];
+        for (let column = 0; column < headers.length - 1; column++) {
+            if (typeof headers[column] === 'string' && typeof headers[column + 1] === 'string' &&
+                normalizeCarName(headers[column] as string) === 'old car name' &&
+                normalizeCarName(headers[column + 1] as string) === 'new car name') columns.push(column);
+        }
+        for (const row of rows.slice(headerIndex + 1)) {
+            if (!Array.isArray(row)) continue;
+            for (const column of columns) {
+                const oldName = row[column];
+                const newName = row[column + 1];
+                if (typeof oldName === 'string' && typeof newName === 'string' &&
+                    oldName.trim() && newName.trim() && oldName.trim() !== '----' && newName.trim() !== '----') {
+                    changes[oldName.trim()] = newName.trim();
+                }
+            }
+        }
+    }
+    return changes;
+}
+
+function resolveCarName(name: string, changes: Record<string, string>): string {
+    const normalized = normalizeCarName(name);
+    for (const [oldName, newName] of Object.entries(changes)) {
+        if (normalizeCarName(oldName) === normalized || normalizeCarName(newName) === normalized) return newName;
+    }
+    return name.trim();
+}
+
+const CLOTHING_HEADERS = new Set([
+    'TOP', 'PANTS', 'SHOES', 'ACCESSORY', 'ANIMATED ACCESSORY',
+    'HEADWEAR/MASK', 'WATCH', 'BACKPACK SKINS', 'SETS',
+]);
+
+function extractClothing(sheets: Record<string, SheetMatrix>): string[] {
+    const rows = sheets['CLOTHING LIST'] || sheets.CLOTHING;
+    if (!Array.isArray(rows) || !Array.isArray(rows[0])) return [];
+    const columns: number[] = [];
+    rows[0].forEach((header, column) => {
+        if (typeof header === 'string' && CLOTHING_HEADERS.has(header.trim().replace(/\s+/g, ' ').toUpperCase())) {
+            columns.push(column);
+        }
+    });
+    if (columns.length === 0 && !sheets['CLOTHING LIST']) {
+        for (let column = 0; column < rows[0].length; column += 2) columns.push(column);
+    }
+    const clothing = new Set<string>();
+    for (const row of rows.slice(1)) {
+        if (!Array.isArray(row)) continue;
+        for (const column of columns) {
+            const cell = row[column];
+            if (typeof cell === 'string' && cell.trim() && cell.trim() !== '----') clothing.add(cell.trim());
+        }
+    }
+    return [...clothing].sort();
+}
+
+function expandBracketedItems(items: string[]): string[] {
+    const expanded: string[] = [];
+    for (const item of items) {
+        let match = item.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+        if (match) {
+            const base = match[1].trim();
+            const variants = match[2].replace(' and ', ', ').replace('&', ', ');
+            expanded.push(base);
+            if (variants.includes('quality')) {
+                const knownQualities = ['low', 'medium', 'high', 'standard', 'premium', 'basic'];
+                const cleaned = variants.replace('quality', '').replace(/\band\b/g, ',').replace(/&/g, ',');
+                const parts = cleaned.split(',').map((s) => s.trim()).filter(Boolean);
+                const finalParts: string[] = [];
+                for (const p of parts) {
+                    const words = p.split(/\s+/);
+                    const found = words.filter((w) => knownQualities.includes(w.toLowerCase()));
+                    if (found.length > 1) finalParts.push(...found);
+                    else finalParts.push(p);
+                }
+                for (const part of finalParts) expanded.push(`${part} quality ${base}`);
+            } else if (variants.includes('%')) {
+                for (const part of variants.split(',').map((s) => s.trim()).filter(Boolean)) {
+                    expanded.push(`${part} ${base}`);
+                }
+            } else if (variants.includes('/')) {
+                for (const part of variants.split('/').map((s) => s.trim()).filter(Boolean)) {
+                    expanded.push(`${part} ${base}`);
+                }
+            } else if (variants.includes('of type')) {
+                const rangeMatch = variants.match(/of type\s+(\d+)\s*-\s*(\d+)/);
+                if (rangeMatch) {
+                    const start = parseInt(rangeMatch[1], 10);
+                    const end = parseInt(rangeMatch[2], 10);
+                    for (let n = start; n <= end; n++) expanded.push(`${base} of type ${n}`);
+                } else if (variants.includes('-')) {
+                    expanded.push(item);
+                } else {
+                    const numsStr = variants.replace('of type', '').replace(/or/g, ',').replace(/and/g, ',').trim();
+                    for (const n of numsStr.split(',').map((s) => s.trim()).filter(Boolean)) {
+                        expanded.push(`${base} of type ${n}`);
+                    }
+                }
+            } else {
+                expanded.push(item);
+            }
+            continue;
+        }
+
+        match = item.match(/^(.+?)\s+(\d+(?:\/\d+)+)$/);
+        if (match) {
+            const base = match[1].trim();
+            expanded.push(base);
+            for (const v of match[2].split('/')) expanded.push(`${base} ${v}`);
+            continue;
+        }
+
+        expanded.push(item);
+    }
+    return [...new Set(expanded)].sort();
+}
+
+function extractFlatList(itemsData: Record<string, SheetMatrix>, keys: string[], skipFirst: boolean, checkEveryColumn: boolean): string[] {
+    const opts: string[] = [];
+    keys.forEach((key) => {
+        const matrix = itemsData[key];
+        if (Array.isArray(matrix)) {
+            matrix.forEach((row, idx) => {
+                if (skipFirst && idx === 0) return;
+                if (Array.isArray(row)) {
+                    const inc = checkEveryColumn ? 1 : 2;
+                    for (let i = 0; i < row.length; i += inc) {
+                        const cell = row[i];
+                        if (cell && cell !== '----' && typeof cell === 'string') opts.push(cell.trim());
+                    }
+                }
+            });
+        }
+    });
+    return [...new Set(opts)];
+}
+
+function extractStateValues(itemsData: Record<string, SheetMatrix>, keys: string[]): Record<string, string> {
+    const map: Record<string, string> = {};
+    keys.forEach((key) => {
+        const matrix = itemsData[key];
+        if (Array.isArray(matrix)) {
+            matrix.forEach((row, idx) => {
+                if (idx === 0) return;
+                if (Array.isArray(row)) {
+                    for (let i = 0; i < row.length; i += 2) {
+                        const name = row[i];
+                        const stateVal = row[i + 1];
+                        if (name && name !== '----' && typeof name === 'string' && stateVal && stateVal !== '----' && typeof stateVal === 'string') {
+                            map[name.trim()] = stateVal.trim();
+                        }
+                    }
+                }
+            });
+        }
+    });
+    return map;
+}
+
+function spreadsheetIdFromUrl(url: string | undefined, fallback: string): string {
+    if (url) {
+        const m = url.match(/\/(?:spreadsheets|document)\/d\/([^/]+)/);
+        if (m) return m[1];
+    }
+    return fallback;
+}
+
+async function syncDatasetsFromGoogleSheets(db: D1Database): Promise<{ lastUpdated: string; updatedFiles: string[] }> {
+    const startedAt = Date.now();
+    const cfg = await getAppState<Record<string, unknown>>(db, 'config', {});
+    const docId = spreadsheetIdFromUrl(cfg.doc1_url as string | undefined, SYNC_DEFAULT_IDS.doc1);
+    const templatesId = spreadsheetIdFromUrl(cfg.templates_url as string | undefined, SYNC_DEFAULT_IDS.templates);
+    const carsId = spreadsheetIdFromUrl(cfg.cars_url as string | undefined, SYNC_DEFAULT_IDS.cars);
+    const managerId = spreadsheetIdFromUrl(cfg.manager_url as string | undefined, SYNC_DEFAULT_IDS.manager);
+
+    const fetchBook = async (spreadsheetId: string, titles: string[], opts: { formatted: boolean; templateDates: boolean }): Promise<Record<string, SheetMatrix>> => {
+        const entries = await Promise.all(titles.map(async (title) => {
+            const matrix = await fetchSheetMatrix(spreadsheetId, title, opts);
+            return [SYNC_STORE_KEYS[title] || title, matrix] as const;
+        }));
+        return Object.fromEntries(entries);
+    };
+
+    const [policyRes, templatesData, itemsData, managerSheets] = await Promise.all([
+        fetchWithTimeout(`https://docs.google.com/document/d/${docId}/export?format=txt`),
+        fetchBook(templatesId, SYNC_TEMPLATES_TITLES, { formatted: false, templateDates: true }),
+        fetchBook(carsId, SYNC_CARS_TITLES, { formatted: false, templateDates: false }),
+        fetchBook(managerId, SYNC_MANAGER_TITLES, { formatted: true, templateDates: false }),
+    ]);
+    if (!policyRes.ok) {
+        throw new Error(`Failed to fetch policy document (HTTP ${policyRes.status})`);
+    }
+    const policyText = await policyRes.text();
+    if (!policyText.trim()) {
+        throw new Error('Policy document came back empty');
+    }
+
+    const managerData: Record<string, { name: string; price: string }[]> = {};
+    for (const [sheetName, rows] of Object.entries(managerSheets)) {
+        const services: { name: string; price: string }[] = [];
+        for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (Array.isArray(row) && row.length >= 2 && row[0]) {
+                services.push({
+                    name: String(row[0]).trim(),
+                    price: row[1] === null || row[1] === undefined ? '' : String(row[1]).trim(),
+                });
+            }
+        }
+        if (services.length > 0) managerData[sheetName] = services;
+    }
+
+    const carNameChanges = extractCarNameChanges(itemsData);
+    const cars = [
+        ...new Set(
+            extractFlatList(itemsData, ['CARS', 'BOATSPLANESHELICOPTERS', 'MOTORCYCLES'], true, false)
+                .map((name) => resolveCarName(name, carNameChanges))
+                .concat(Object.values(carNameChanges))
+        ),
+    ];
+    const items = expandBracketedItems(extractFlatList(itemsData, ['ITEMS'], true, true));
+    const clothing = extractClothing(itemsData);
+    const carStateValues = extractStateValues(itemsData, ['CARS', 'BOATSPLANESHELICOPTERS', 'MOTORCYCLES']);
+
+    for (const v of ['a car', 'a motorbike', 'a bike', 'a motorcycle', 'a plane', 'a helicopter', 'a boat', 'an electric car']) {
+        if (!cars.includes(v)) cars.push(v);
+    }
+    if (!items.includes('seeds')) items.push('seeds');
+
+    // Sanity guards: gviz silently falls back to the first sheet when a tab
+    // title doesn't match, and a renamed tab would otherwise overwrite good
+    // data with a wrong/empty extraction. Abort instead of writing.
+    if (cars.length < 10) throw new Error(`Extracted car list is unexpectedly small (${cars.length}) — a sheet tab title may have changed`);
+    if (items.length < 10) throw new Error(`Extracted item list is unexpectedly small (${items.length}) — a sheet tab title may have changed`);
+    if (Object.keys(managerData).length < 1) throw new Error('No manager services extracted — a sheet tab title may have changed');
+
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const parsedItems = {
+        cars: cars.sort(),
+        carStateValues,
+        carNameChanges,
+        items: items.sort(),
+        clothing: clothing.sort(),
+        lastUpdated: nowIso,
+    };
+
+    const files: Record<string, unknown> = {
+        'policy.json': { LifeInvader_Internal_Policy: policyText },
+        'manager.json': managerData,
+        'templates.json': templatesData,
+        'items.json': itemsData,
+        'parsed_items.json': parsedItems,
+    };
+
+    const batch: D1PreparedStatement[] = [];
+    for (const [filename, content] of Object.entries(files)) {
+        batch.push(...buildDatasetWriteBatch(db, filename, JSON.stringify(content), nowIso));
+    }
+    batch.push(
+        db
+            .prepare("INSERT OR REPLACE INTO app_state (key, value_json) VALUES ('global_sync_last_ts', ?)")
+            .bind(JSON.stringify(now)),
+        db
+            .prepare("INSERT OR REPLACE INTO app_state (key, value_json) VALUES ('last_dataset_updated_at', ?)")
+            .bind(JSON.stringify(nowIso))
+    );
+    await db.batch(batch);
+
+    console.log(JSON.stringify({
+        message: 'native sync complete',
+        durationMs: Date.now() - startedAt,
+        cars: parsedItems.cars.length,
+        items: parsedItems.items.length,
+        clothing: parsedItems.clothing.length,
+        templateSheets: Object.keys(templatesData).length,
+        managerSheets: Object.keys(managerData).length,
+    }));
+    return { lastUpdated: nowIso, updatedFiles: Object.keys(files) };
+}
+
 function getBearerToken(request: Request): string | null {
     const auth = request.headers.get('Authorization');
     if (!auth) return null;
@@ -716,48 +1176,24 @@ async function handleApiRequest(
             return jsonResponse({ error: `Global cooldown active. Wait ${remaining}s.`, remaining }, 429);
         }
 
-        // Dispatch GitHub Actions sync workflow if configured (keeps Workers Free CPU < 10ms)
-        const repo = env.GITHUB_SYNC_REPO?.trim();
-        const token = env.GITHUB_SYNC_TOKEN?.trim();
-        if (!repo || !token) {
-            return jsonResponse(
-                {
-                    error:
-                        'Remote sync workflow not configured. Set GITHUB_SYNC_REPO in wrangler.jsonc and GITHUB_SYNC_TOKEN via wrangler secret put, or run the sync script locally.',
-                },
-                501
-            );
-        }
-
-        const workflow = env.GITHUB_SYNC_WORKFLOW || 'sync-data.yml';
-        const ref = env.GITHUB_SYNC_REF || 'main';
-        const ghRes = await fetch(
-            `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`,
-            {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    Accept: 'application/vnd.github+json',
-                    'User-Agent': 'LifeInvaderAds-Cloudflare-Worker',
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ ref }),
-            }
-        );
-
-        if (!ghRes.ok) {
-            const detail = await ghRes.text().catch(() => '');
-            console.error(JSON.stringify({ message: 'github sync dispatch failed', status: ghRes.status, detail: detail.slice(0, 200) }));
-            return jsonResponse({ error: `Failed to trigger sync workflow (HTTP ${ghRes.status})` }, 502);
-        }
-
+        // Reserve the cooldown slot up front so parallel clicks can't
+        // start overlapping syncs, then sync natively in this Worker:
+        // fetch the Google Sheets, extract, and write D1 (no GitHub
+        // Actions run involved). Errors surface immediately to the caller.
         await setAppState(db, 'global_sync_last_ts', now);
-        return jsonResponse({
-            success: true,
-            dispatched: true,
-            lastUpdated: new Date(now).toISOString(),
-            message: 'Sync started via GitHub Actions. New data will be available in ~30 seconds.',
-        });
+        try {
+            const { lastUpdated, updatedFiles } = await syncDatasetsFromGoogleSheets(db);
+            return jsonResponse({
+                success: true,
+                lastUpdated,
+                updatedFiles,
+                message: 'Sync complete.',
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(JSON.stringify({ message: 'native sync failed', error: message }));
+            return jsonResponse({ error: `Sync failed: ${message}` }, 502);
+        }
     }
 
     // ── POST /report ──
@@ -1182,7 +1618,7 @@ export default {
     },
 
     async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-        ctx.waitUntil(
+        const jobs: Promise<unknown>[] = [
             cleanupStaleRecords(env.DB).catch((err) => {
                 console.error(
                     JSON.stringify({
@@ -1190,7 +1626,25 @@ export default {
                         error: err instanceof Error ? err.message : String(err),
                     })
                 );
-            })
-        );
+            }),
+        ];
+
+        // The cron trigger fires hourly; run the native Sheets sync every
+        // 6 hours (00/06/12/18 UTC), replacing the old GitHub Actions
+        // schedule. The manual Sync DB button uses the same code path.
+        if (new Date().getUTCHours() % 6 === 0) {
+            jobs.push(
+                syncDatasetsFromGoogleSheets(env.DB).catch((err) => {
+                    console.error(
+                        JSON.stringify({
+                            message: 'scheduled sync failed',
+                            error: err instanceof Error ? err.message : String(err),
+                        })
+                    );
+                })
+            );
+        }
+
+        ctx.waitUntil(Promise.all(jobs).then(() => {}));
     },
 } satisfies ExportedHandler<Env>;
