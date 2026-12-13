@@ -3105,6 +3105,10 @@ export default function App() {
         setProgress(0);
         setDownloading(true);
         setFunnyMsg("Fetching fresh data from the Google gremlins... 👾");
+        // POST /sync only dispatches a GitHub Actions run; D1's lastUpdated
+        // changes ~1 minute later when that run ingests the new data. Poll
+        // /sync/status until it actually moves instead of reloading early.
+        const previousSyncTime = lastSyncRaw ? new Date(lastSyncRaw).getTime() : 0;
         try {
             const res = await authFetch('/sync', { method: 'POST' });
             const data = await res.json();
@@ -3115,11 +3119,34 @@ export default function App() {
             }
             if (!res.ok) throw new Error(data.error || 'Sync failed');
 
+            const dispatchedAt = (data.lastUpdated ? new Date(data.lastUpdated).getTime() : NaN) || Date.now();
+            const deadline = Date.now() + 3 * 60 * 1000;
+            let ingestedAt: string | null = null;
+            while (!ingestedAt && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 5000));
+                try {
+                    const statusRes = DIRECT_URL
+                        ? await fetch(`${DIRECT_URL}/sync/status`, { method: 'GET', mode: 'cors', cache: 'no-store' }).catch(() => authFetch('/sync/status', { cache: 'no-store' }))
+                        : await authFetch('/sync/status', { cache: 'no-store' });
+                    if (!statusRes.ok) continue;
+                    const status = await statusRes.json();
+                    const statusTime = status.lastUpdated ? new Date(status.lastUpdated).getTime() : NaN;
+                    if (!Number.isNaN(statusTime) && statusTime > previousSyncTime && statusTime >= dispatchedAt) {
+                        ingestedAt = status.lastUpdated;
+                    }
+                } catch { /* transient network error — keep polling until the deadline */ }
+            }
+            if (!ingestedAt) {
+                throw new Error("Sync started on the server but hasn't finished yet — wait a minute, then reload. If it keeps happening, check the GitHub Actions sync run.");
+            }
+
             setProgress(100);
-            setLastSyncDate(new Date(data.lastUpdated).toLocaleString(undefined, { timeZoneName: 'short' }));
+            setLastSyncDate(new Date(ingestedAt).toLocaleString(undefined, { timeZoneName: 'short' }));
+            setLastSyncRaw(ingestedAt);
+            setSyncReminderDismissed(true);
             setFunnyMsg("Sync complete! Data updated on the server. ✨");
-            // Full page reload after sync to ensure all data is fresh
-            setTimeout(() => window.location.reload(), 1500);
+            // Full page reload only after the server has the new data
+            setTimeout(() => window.location.reload(), 800);
         } catch (e: unknown) {
             setProgress(0);
             setFunnyMsg(errorMessage(e) || "Sync failed! 💥");

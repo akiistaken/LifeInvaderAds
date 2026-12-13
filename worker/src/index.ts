@@ -7,6 +7,130 @@ const SESSION_TOUCH_INTERVAL_MS = 3 * 60 * 1000; // Throttle last_seen_at writes
 const ACTIVE_SESSION_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_MESSAGES_PER_THREAD = 200;
 const DATASET_CHUNK_SIZE = 40000;
+const STATUS_FRESH_MS = 15_000;
+const STATUS_STALE_SEC = 600;
+const STATUS_STALE_MS = STATUS_STALE_SEC * 1000;
+
+type D1Queryable = Pick<D1Database, 'prepare'>;
+
+type SyncStatusSnapshot = {
+    lastUpdated: string | null;
+    lastSyncTs: number;
+    reloadTs: number;
+};
+
+let maintenanceMemo: { value: boolean; fetchedAt: number } | null = null;
+
+function getEdgeCacheKey(origin: string, name: string): Request {
+    return new Request(`${origin}/__edge_cache/${name}`, { method: 'GET' });
+}
+
+function invalidateMaintenanceCache(origin: string, ctx: ExecutionContext): void {
+    maintenanceMemo = null;
+    ctx.waitUntil(caches.default.delete(getEdgeCacheKey(origin, 'maintenance')).catch(() => false));
+}
+
+async function fetchAndCacheMaintenance(
+    cacheKey: Request,
+    db: D1Database,
+    ctx: ExecutionContext
+): Promise<boolean> {
+    const value = await getAppState<boolean>(db, 'maintenance', false);
+    const fetchedAt = Date.now();
+    maintenanceMemo = { value, fetchedAt };
+    ctx.waitUntil(
+        caches.default
+            .put(
+                cacheKey,
+                new Response(JSON.stringify({ maintenance: value, fetchedAt }), {
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Cache-Control': `public, max-age=${STATUS_STALE_SEC}`,
+                    },
+                })
+            )
+            .catch(() => {})
+    );
+    return value;
+}
+
+async function getCachedMaintenance(
+    request: Request,
+    db: D1Database,
+    ctx: ExecutionContext
+): Promise<boolean> {
+    const now = Date.now();
+    const origin = new URL(request.url).origin;
+    const cacheKey = getEdgeCacheKey(origin, 'maintenance');
+
+    if (maintenanceMemo && now - maintenanceMemo.fetchedAt < STATUS_STALE_MS) {
+        if (now - maintenanceMemo.fetchedAt >= STATUS_FRESH_MS) {
+            ctx.waitUntil(fetchAndCacheMaintenance(cacheKey, db, ctx).catch(() => {}));
+        }
+        return maintenanceMemo.value;
+    }
+
+    try {
+        const cached = await caches.default.match(cacheKey);
+        if (cached) {
+            const parsed = (await cached.json()) as { maintenance?: boolean; fetchedAt?: number };
+            const value = Boolean(parsed.maintenance);
+            const fetchedAt = Number(parsed.fetchedAt || now);
+            maintenanceMemo = { value, fetchedAt };
+            if (now - fetchedAt >= STATUS_FRESH_MS) {
+                ctx.waitUntil(fetchAndCacheMaintenance(cacheKey, db, ctx).catch(() => {}));
+            }
+            return value;
+        }
+    } catch {
+        // Fallback to D1 on cache error
+    }
+
+    return fetchAndCacheMaintenance(cacheKey, db, ctx);
+}
+
+// Read sync status fresh from D1 on every request. This is a single 3-row
+// app_state query, and caching it (even stale-while-revalidate) made
+// /sync/status keep reporting the pre-ingest timestamp for up to a minute
+// after a sync landed — the exact window users check it in.
+async function fetchSyncStatus(
+    db: D1Database,
+    ctx: ExecutionContext
+): Promise<SyncStatusSnapshot> {
+    const stateRows = await db
+        .prepare(
+            "SELECT key, value_json FROM app_state WHERE key IN ('global_sync_last_ts', 'global_reload_ts', 'last_dataset_updated_at')"
+        )
+        .all<{ key: string; value_json: string }>();
+
+    let lastSyncTs = 0;
+    let reloadTs = 0;
+    let lastUpdated: string | null = null;
+
+    for (const row of stateRows.results || []) {
+        try {
+            const parsed = JSON.parse(row.value_json);
+            if (row.key === 'global_sync_last_ts') lastSyncTs = Number(parsed || 0);
+            else if (row.key === 'global_reload_ts') reloadTs = Number(parsed || 0);
+            else if (row.key === 'last_dataset_updated_at' && typeof parsed === 'string') lastUpdated = parsed;
+        } catch {
+            // ignore malformed JSON
+        }
+    }
+
+    // One-time fallback if last_dataset_updated_at hasn't been written yet (reads only 1 tiny column, never chunk_text)
+    if (!lastUpdated) {
+        const row = await db
+            .prepare("SELECT updated_at FROM dataset_chunks WHERE filename = 'parsed_items.json' LIMIT 1")
+            .first<{ updated_at: string }>();
+        if (row?.updated_at) {
+            lastUpdated = row.updated_at;
+            ctx.waitUntil(setAppState(db, 'last_dataset_updated_at', lastUpdated).catch(() => {}));
+        }
+    }
+
+    return { lastUpdated, lastSyncTs, reloadTs };
+}
 
 const ALLOWED_DATASETS = new Set([
     'parsed_items.json',
@@ -118,7 +242,7 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
     }
 }
 
-async function getAppState<T>(db: D1Database, key: string, fallback: T): Promise<T> {
+async function getAppState<T>(db: D1Queryable, key: string, fallback: T): Promise<T> {
     const row = await db
         .prepare('SELECT value_json FROM app_state WHERE key = ?')
         .bind(key)
@@ -139,7 +263,7 @@ async function setAppState(db: D1Database, key: string, value: unknown): Promise
 }
 
 async function getDataset(
-    db: D1Database,
+    db: D1Queryable,
     filename: string
 ): Promise<{ content: string; updatedAt: string } | null> {
     const result = await db
@@ -261,7 +385,7 @@ async function handleApiRequest(
 
     // ── GET /health ──
     if (subpath === '/health' && method === 'GET') {
-        const maintenance = await getAppState<boolean>(db, 'maintenance', false);
+        const maintenance = await getCachedMaintenance(request, db, ctx);
         return jsonResponse({
             ok: true,
             time: Date.now(),
@@ -471,29 +595,14 @@ async function handleApiRequest(
 
     // ── GET /sync/status (Global) ──
     if (subpath === '/sync/status' && method === 'GET') {
-        const [parsedDataset, lastSyncTs, reloadTs] = await Promise.all([
-            getDataset(db, 'parsed_items.json'),
-            getAppState<number>(db, 'global_sync_last_ts', 0),
-            getAppState<number>(db, 'global_reload_ts', 0),
-        ]);
-
-        let lastUpdated: string | null = parsedDataset?.updatedAt ?? null;
-        if (parsedDataset?.content) {
-            try {
-                const parsed = JSON.parse(parsedDataset.content) as { lastUpdated?: string };
-                if (parsed.lastUpdated) lastUpdated = parsed.lastUpdated;
-            } catch {
-                // fallback to updatedAt
-            }
-        }
-
-        const diff = Date.now() - Number(lastSyncTs || 0);
+        const snapshot = await fetchSyncStatus(db, ctx);
+        const diff = Date.now() - Number(snapshot.lastSyncTs || 0);
         const remaining = diff < SYNC_COOLDOWN_MS ? Math.ceil((SYNC_COOLDOWN_MS - diff) / 1000) : 0;
 
         return jsonResponse({
-            lastUpdated,
+            lastUpdated: snapshot.lastUpdated,
             remaining,
-            reloadTimestamp: Number(reloadTs || 0),
+            reloadTimestamp: Number(snapshot.reloadTs || 0),
             apiVersion: SERVER_API_VERSION,
         });
     }
@@ -519,9 +628,22 @@ async function handleApiRequest(
         const batch: D1PreparedStatement[] = [];
         const updatedFiles: string[] = [];
 
+        let parsedLastUpdated = nowIso;
         for (const [filename, content] of Object.entries(files as Record<string, unknown>)) {
             if (!ALLOWED_DATASETS.has(filename)) continue;
             const serialized = typeof content === 'string' ? content : JSON.stringify(content);
+            if (filename === 'parsed_items.json') {
+                if (content && typeof content === 'object' && 'lastUpdated' in content && typeof (content as { lastUpdated?: unknown }).lastUpdated === 'string') {
+                    parsedLastUpdated = (content as { lastUpdated: string }).lastUpdated;
+                } else if (typeof content === 'string') {
+                    try {
+                        const parsed = JSON.parse(content) as { lastUpdated?: unknown };
+                        if (typeof parsed.lastUpdated === 'string') parsedLastUpdated = parsed.lastUpdated;
+                    } catch {
+                        // fallback to nowIso
+                    }
+                }
+            }
             batch.push(...buildDatasetWriteBatch(db, filename, serialized, nowIso));
             updatedFiles.push(filename);
         }
@@ -533,12 +655,15 @@ async function handleApiRequest(
         batch.push(
             db
                 .prepare("INSERT OR REPLACE INTO app_state (key, value_json) VALUES ('global_sync_last_ts', ?)")
-                .bind(JSON.stringify(now))
+                .bind(JSON.stringify(now)),
+            db
+                .prepare("INSERT OR REPLACE INTO app_state (key, value_json) VALUES ('last_dataset_updated_at', ?)")
+                .bind(JSON.stringify(parsedLastUpdated))
         );
 
         await db.batch(batch);
         console.log(JSON.stringify({ message: 'ingested datasets', count: updatedFiles.length, files: updatedFiles }));
-        return jsonResponse({ success: true, updatedFiles, lastUpdated: nowIso });
+        return jsonResponse({ success: true, updatedFiles, lastUpdated: parsedLastUpdated });
     }
 
     // ── All remaining routes require an authenticated session ──
@@ -958,6 +1083,7 @@ async function handleApiRequest(
             setAppState(db, 'maintenance', enabled),
             setAppState(db, 'config', cfg),
         ]);
+        invalidateMaintenanceCache(new URL(request.url).origin, ctx);
         return jsonResponse({ success: true, maintenance: enabled });
     }
 

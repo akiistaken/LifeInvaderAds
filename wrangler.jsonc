@@ -41,7 +41,7 @@
   "vars": {
     // Optional: set to "owner/repo" (e.g. "galaxy338/LI") to let the in-app Sync button
     // dispatch .github/workflows/sync-data.yml on the Free plan.
-    "GITHUB_SYNC_REPO": "",
+    "GITHUB_SYNC_REPO": "akiistaken/LifeInvaderAds",
     "GITHUB_SYNC_WORKFLOW": "sync-data.yml",
     "GITHUB_SYNC_REF": "main"
   }
