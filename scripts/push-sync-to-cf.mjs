@@ -134,14 +134,16 @@ async function main() {
     const supervisorUrl =
         formatGoogleUrl(conf.supervisor_url, 'xlsx') ||
         'https://docs.google.com/spreadsheets/d/1nQDPv9U6jxYLVPSh0TH7esJkKLlg88IgoJjvbPFe2So/export?format=xlsx';
+    const copyPasteUrl = conf.copy_paste_url ? formatGoogleUrl(conf.copy_paste_url, 'xlsx') : '';
 
     console.log('[cf:sync] Downloading spreadsheets and policy...');
-    const [policyText, templatesBuf, carsBuf, managerBuf, supervisorBuf] = await Promise.all([
+    const [policyText, templatesBuf, carsBuf, managerBuf, supervisorBuf, copyPasteBuf] = await Promise.all([
         fetchText(doc1Url),
         fetchBuffer(templatesUrl),
         fetchBuffer(carsUrl),
         fetchBuffer(managerUrl),
         fetchBuffer(supervisorUrl),
+        copyPasteUrl ? fetchBuffer(copyPasteUrl) : Promise.resolve(null),
     ]);
 
     const wbManager = xlsx.read(managerBuf, { type: 'buffer' });
@@ -259,18 +261,63 @@ async function main() {
         lastUpdated: new Date().toISOString(),
     };
 
-    const payload = {
-        files: {
-            'policy.json': { LifeInvader_Internal_Policy: policyText },
-            'manager.json': managerData,
-            'supervisor.json': supervisorData,
-            'templates.json': templatesData,
-            'items.json': itemsData,
-            'parsed_items.json': parsedItems,
-        },
+    const files = {
+        'policy.json': { LifeInvader_Internal_Policy: policyText },
+        'manager.json': managerData,
+        'supervisor.json': supervisorData,
+        'templates.json': templatesData,
+        'items.json': itemsData,
+        'parsed_items.json': parsedItems,
     };
 
-    console.log(`[cf:sync] Pushing 6 datasets to ${appUrl}/api/auth/admin/ingest-data...`);
+    if (copyPasteBuf) {
+        const wbCopyPaste = xlsx.read(copyPasteBuf, { type: 'buffer' });
+        const copyPasteData = {};
+        const splitList = (val) => val == null ? [] : String(val).trim().split(/\s*\|\|\s*|\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const findCol = (hdr, aliases) => hdr.findIndex((h) => aliases.includes(h));
+        for (const sheetName of wbCopyPaste.SheetNames) {
+            const rows = xlsx.utils.sheet_to_json(wbCopyPaste.Sheets[sheetName], { header: 1, raw: false });
+            if (!Array.isArray(rows) || rows.length === 0) continue;
+            const header = (rows[0] || []).map((c) => String(c ?? '').trim().toUpperCase());
+            let titleIdx = findCol(header, ['TITLE', 'LABEL', 'HEADING', 'SHORTCUT', 'NAME']);
+            let textIdx = findCol(header, ['TEXT', 'TEMPLATE', 'MESSAGE', 'CONTENT', 'BODY', 'COPY', 'SNIPPET', 'AD']);
+            const catIdx = findCol(header, ['CATEGORY', 'GROUP', 'TAG', 'SECTION']);
+            const addIdx = findCol(header, ['ADDITIONS', 'ADDITION', 'EXTRAS', 'EXTRA', 'ADD']);
+            const exclIdx = findCol(header, ['EXCLUSIONS', 'EXCLUSION', 'EXCLUDE', 'REMOVE', 'OMIT']);
+            const offsetIdx = findCol(header, ['OFFSET', 'HOURS', 'OFFSET_HOURS', 'UK_OFFSET', 'ADD_HOURS']);
+            const hasHeader = textIdx >= 0 || titleIdx >= 0 || catIdx >= 0 || addIdx >= 0 || exclIdx >= 0 || offsetIdx >= 0;
+            const startRow = hasHeader ? 1 : 0;
+            if (!hasHeader) {
+                titleIdx = (rows[0] || []).length <= 1 ? -1 : 0;
+                textIdx = (rows[0] || []).length <= 1 ? 0 : 1;
+            } else if (textIdx < 0) {
+                textIdx = titleIdx === 0 ? 1 : 0;
+            }
+            const items = [];
+            for (let i = startRow; i < rows.length; i++) {
+                const row = rows[i];
+                if (!Array.isArray(row)) continue;
+                const text = String(row[textIdx] ?? '').trim();
+                if (!text) continue;
+                const title = titleIdx >= 0 ? String(row[titleIdx] ?? '').trim() : '';
+                const entry = { title: title || `Snippet ${items.length + 1}`, text };
+                if (catIdx >= 0 && String(row[catIdx] ?? '').trim()) entry.category = String(row[catIdx]).trim();
+                if (addIdx >= 0) { const a = splitList(row[addIdx]); if (a.length) entry.additions = a; }
+                if (exclIdx >= 0) { const x = splitList(row[exclIdx]); if (x.length) entry.exclusions = x; }
+                if (offsetIdx >= 0 && row[offsetIdx] != null && String(row[offsetIdx]).trim() !== '') {
+                    const num = Number(String(row[offsetIdx]).trim());
+                    if (Number.isFinite(num)) entry.offsetHours = num;
+                }
+                items.push(entry);
+            }
+            if (items.length > 0) copyPasteData[sheetName] = items;
+        }
+        files['copy_paste.json'] = copyPasteData;
+    }
+
+    const payload = { files };
+
+    console.log(`[cf:sync] Pushing ${Object.keys(files).length} datasets to ${appUrl}/api/auth/admin/ingest-data...`);
     const res = await fetch(`${appUrl}/api/auth/admin/ingest-data`, {
         method: 'POST',
         headers: {

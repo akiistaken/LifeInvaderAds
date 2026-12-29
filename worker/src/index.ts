@@ -139,6 +139,7 @@ const ALLOWED_DATASETS = new Set([
     'items.json',
     'manager.json',
     'supervisor.json',
+    'copy_paste.json',
     'config.json',
 ]);
 
@@ -812,6 +813,131 @@ async function syncSupervisorFromGoogleSheets(db: D1Database): Promise<{ lastUpd
     return { lastUpdated: nowIso, totalQuestions, counts };
 }
 
+type CopyPasteEntry = {
+    title: string;
+    text: string;
+    category?: string;
+    additions?: string[];
+    exclusions?: string[];
+    offsetHours?: number;
+};
+
+function parseCopyPasteGvizRows(rows: SheetMatrix, fallbackPrefix = 'Snippet'): CopyPasteEntry[] {
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+    const firstRow = Array.isArray(rows[0]) ? rows[0] : [];
+    const header = firstRow.map((c) => (c === null || c === undefined ? '' : String(c).trim().toUpperCase()));
+    const findCol = (aliases: string[]) => header.findIndex((h) => aliases.includes(h));
+    const splitList = (val: SheetCell | undefined) =>
+        val === null || val === undefined
+            ? []
+            : String(val).trim().split(/\s*\|\|\s*|\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+    let titleIdx = findCol(['TITLE', 'LABEL', 'HEADING', 'SHORTCUT', 'NAME']);
+    let textIdx = findCol(['TEXT', 'TEMPLATE', 'MESSAGE', 'CONTENT', 'BODY', 'COPY', 'SNIPPET', 'AD']);
+    const catIdx = findCol(['CATEGORY', 'GROUP', 'TAG', 'SECTION']);
+    const addIdx = findCol(['ADDITIONS', 'ADDITION', 'EXTRAS', 'EXTRA', 'ADD']);
+    const exclIdx = findCol(['EXCLUSIONS', 'EXCLUSION', 'EXCLUDE', 'REMOVE', 'OMIT']);
+    const offsetIdx = findCol(['OFFSET', 'HOURS', 'OFFSET_HOURS', 'UK_OFFSET', 'ADD_HOURS']);
+
+    const hasHeader = textIdx >= 0 || titleIdx >= 0 || catIdx >= 0 || addIdx >= 0 || exclIdx >= 0 || offsetIdx >= 0;
+    const startRow = hasHeader ? 1 : 0;
+    if (!hasHeader) {
+        titleIdx = firstRow.length <= 1 ? -1 : 0;
+        textIdx = firstRow.length <= 1 ? 0 : 1;
+    } else if (textIdx < 0) {
+        textIdx = titleIdx === 0 ? 1 : 0;
+    }
+
+    const items: CopyPasteEntry[] = [];
+    for (let i = startRow; i < rows.length; i++) {
+        const row = rows[i];
+        if (!Array.isArray(row)) continue;
+        const text = row[textIdx] === null || row[textIdx] === undefined ? '' : String(row[textIdx]).trim();
+        if (!text) continue;
+        const rawTitle = titleIdx >= 0 && row[titleIdx] !== null && row[titleIdx] !== undefined ? String(row[titleIdx]).trim() : '';
+        const item: CopyPasteEntry = { title: rawTitle || `${fallbackPrefix} ${items.length + 1}`, text };
+        if (catIdx >= 0) {
+            const c = row[catIdx] === null || row[catIdx] === undefined ? '' : String(row[catIdx]).trim();
+            if (c) item.category = c;
+        }
+        if (addIdx >= 0) {
+            const additions = splitList(row[addIdx]);
+            if (additions.length > 0) item.additions = additions;
+        }
+        if (exclIdx >= 0) {
+            const exclusions = splitList(row[exclIdx]);
+            if (exclusions.length > 0) item.exclusions = exclusions;
+        }
+        if (offsetIdx >= 0 && row[offsetIdx] !== null && row[offsetIdx] !== undefined && String(row[offsetIdx]).trim() !== '') {
+            const num = Number(String(row[offsetIdx]).trim());
+            if (Number.isFinite(num)) item.offsetHours = num;
+        }
+        items.push(item);
+    }
+    return items;
+}
+
+async function fetchSheetMatrixFromUrl(url: string): Promise<SheetMatrix> {
+    const idMatch = url.match(/\/spreadsheets\/d\/([^/]+)/);
+    if (!idMatch) {
+        throw new Error('Invalid Copy/Paste Google Sheet URL');
+    }
+    const spreadsheetId = idMatch[1];
+    const gidMatch = url.match(/[?&#]gid=(\d+)/);
+    const gvizUrl = gidMatch
+        ? `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&headers=1&gid=${encodeURIComponent(gidMatch[1])}`
+        : `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&headers=1`;
+    const res = await fetchWithTimeout(gvizUrl);
+    if (!res.ok) {
+        throw new Error(`Failed to fetch Copy/Paste sheet (HTTP ${res.status})`);
+    }
+    const text = await res.text();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+        throw new Error('Unexpected response from Copy/Paste Google Sheet');
+    }
+    const payload = JSON.parse(text.slice(start, end + 1)) as { table?: GvizTable };
+    const table = payload.table;
+    if (!table || !Array.isArray(table.rows)) {
+        throw new Error('Unexpected gviz table for Copy/Paste sheet');
+    }
+    const labelRow: SheetCell[] = (table.cols || []).map((c) => coerceLabelCell(c.label));
+    const rows: SheetMatrix = table.rows.map((r) => (r.c || []).map((cell) => jsonCellValue(cell, true, false)));
+    return trimSheetMatrix([labelRow, ...rows]);
+}
+
+async function syncCopyPasteFromGoogleSheets(
+    db: D1Database
+): Promise<{ lastUpdated: string; totalItems: number; skipped?: boolean; message?: string }> {
+    const cfg = await getAppState<Record<string, unknown>>(db, 'config', {});
+    const copyPasteUrl = typeof cfg.copy_paste_url === 'string' ? cfg.copy_paste_url.trim() : '';
+    const nowIso = new Date().toISOString();
+    if (!copyPasteUrl) {
+        return {
+            skipped: true,
+            lastUpdated: nowIso,
+            totalItems: 0,
+            message: 'Copy/Paste sheet URL is not configured yet.',
+        };
+    }
+
+    const startedAt = Date.now();
+    const matrix = await fetchSheetMatrixFromUrl(copyPasteUrl);
+    const items = parseCopyPasteGvizRows(matrix);
+    const copyPasteData: Record<string, CopyPasteEntry[]> = items.length > 0 ? { 'Copy/Paste': items } : {};
+
+    const batch = buildDatasetWriteBatch(db, 'copy_paste.json', JSON.stringify(copyPasteData), nowIso);
+    await db.batch(batch);
+
+    console.log(JSON.stringify({
+        message: 'copy_paste sync complete',
+        durationMs: Date.now() - startedAt,
+        totalItems: items.length,
+    }));
+    return { lastUpdated: nowIso, totalItems: items.length };
+}
+
 function getBearerToken(request: Request): string | null {
     const auth = request.headers.get('Authorization');
     if (!auth) return null;
@@ -1247,6 +1373,36 @@ async function handleApiRequest(
         }
     }
 
+    // ── POST /sync/copy-paste ──
+    if (subpath === '/sync/copy-paste' && method === 'POST') {
+        const maintenance = await getAppState<boolean>(db, 'maintenance', false);
+        if (maintenance) {
+            return jsonResponse({ error: 'Sync is disabled during maintenance.', maintenance: true }, 503);
+        }
+
+        const now = Date.now();
+        const COPY_PASTE_SYNC_COOLDOWN_MS = 15 * 1000;
+        const lastTs = await getAppState<number>(db, 'copy_paste_sync_last_ts', 0);
+        if (!isAdmin && now - lastTs < COPY_PASTE_SYNC_COOLDOWN_MS) {
+            const remaining = Math.ceil((COPY_PASTE_SYNC_COOLDOWN_MS - (now - lastTs)) / 1000);
+            return jsonResponse({ error: `Copy/Paste sync cooldown active. Wait ${remaining}s.`, remaining }, 429);
+        }
+
+        await setAppState(db, 'copy_paste_sync_last_ts', now);
+        try {
+            const result = await syncCopyPasteFromGoogleSheets(db);
+            return jsonResponse({
+                success: true,
+                ...result,
+                message: result.message || 'Copy/Paste snippets synced.',
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(JSON.stringify({ message: 'copy_paste sync failed', error: message }));
+            return jsonResponse({ error: `Copy/Paste sync failed: ${message}` }, 502);
+        }
+    }
+
     // ── POST /sync ──
     if (subpath === '/sync' && method === 'POST') {
         const maintenance = await getAppState<boolean>(db, 'maintenance', false);
@@ -1657,6 +1813,7 @@ async function handleApiRequest(
             cars_url: '',
             manager_url: '',
             supervisor_url: '',
+            copy_paste_url: '',
             last_updated: 'Never',
         });
         return jsonResponse({ config: cfg });
@@ -1736,6 +1893,17 @@ export default {
                     console.error(
                         JSON.stringify({
                             message: 'scheduled supervisor sync failed',
+                            error: err instanceof Error ? err.message : String(err),
+                        })
+                    );
+                })
+            );
+        } else if (hour % 6 === 2) {
+            jobs.push(
+                syncCopyPasteFromGoogleSheets(env.DB).catch((err) => {
+                    console.error(
+                        JSON.stringify({
+                            message: 'scheduled copy_paste sync failed',
                             error: err instanceof Error ? err.message : String(err),
                         })
                     );

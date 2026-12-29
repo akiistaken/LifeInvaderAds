@@ -111,8 +111,11 @@ function SupervisorTab({ data }: { data: SupervisorData }) {
     // Roll automatically on first mount or when data finishes loading asynchronously
     useEffect(() => {
         if (currentPool.length > 0 && rolledForKey !== poolKey && activeQuestions.length === 0) {
-            setActiveQuestions(pickRandomQuestions(currentPool, QUESTIONS_PER_SET));
-            setRolledForKey(poolKey);
+            const timer = setTimeout(() => {
+                setActiveQuestions(pickRandomQuestions(currentPool, QUESTIONS_PER_SET));
+                setRolledForKey(poolKey);
+            }, 0);
+            return () => clearTimeout(timer);
         }
     }, [currentPool, poolKey, rolledForKey, activeQuestions.length]);
 

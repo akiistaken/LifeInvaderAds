@@ -8,6 +8,8 @@ import { useBrowserPolling } from '@/lib/use-browser-polling';
 import { retainUnchangedRecords } from '@/lib/browser-polling';
 import MemoSupervisorTab from '@/components/SupervisorTab';
 import type { SupervisorData } from '@/lib/supervisor';
+import MemoCopyPasteTab from '@/components/CopyPasteTab';
+import type { CopyPasteData } from '@/lib/copy-paste';
 import bundledCarNameChanges from '../../../car_name_changes.json';
 import { normalizeCarName, resolveCarName } from '../../../car_names';
 
@@ -31,7 +33,7 @@ type ChatUser = { name: string; unread: number; lastMessage: string; lastTs: num
 // import parsedItems from '../../../parsed_items.json';
 // import templatesRaw from '../../../templates.json';
 
-const CATEGORIES = ['Car Ads', 'House Ads', 'Items & Clothing', 'Business Ads', 'Work Ads', 'Dating Ads', 'Others', 'Manager', 'Supervisor', 'Templates', 'Rejections'];
+const CATEGORIES = ['Car Ads', 'House Ads', 'Items & Clothing', 'Business Ads', 'Work Ads', 'Dating Ads', 'Others', 'Manager', 'Supervisor', 'Copy/Paste', 'Templates', 'Rejections'];
 const CLIENT_API_VERSION = 3;
 
 const GLOBAL_LOCATIONS = [
@@ -1753,6 +1755,16 @@ function TemplatesForm({ templates }: { templates: Template[] }) {
 }
 
 // ------------- MANAGER -------------
+const formatManagerPrice = (val: number) => {
+    const str = Math.round(val).toString();
+    let res = '';
+    for (let i = str.length - 1, j = 0; i >= 0; i--, j++) {
+        if (j > 0 && j % 3 === 0) res = '.' + res;
+        res = str[i] + res;
+    }
+    return '$' + res;
+};
+
 function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
     // Extreme safety: normalize input to a Record of arrays
     const isLegacyArray = Array.isArray(managerSourceData);
@@ -1798,13 +1810,8 @@ function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
         localStorage.setItem('manager_employee_name', employeeName);
     }, [managerBankAcc, employeeName]);
 
-    useEffect(() => {
-        if (!managerActiveCategory && managerCategories.length > 0) {
-            setManagerActiveCategory(managerCategories[0]);
-        }
-    }, [managerCategories, managerActiveCategory]);
-
-    const currentCategoryServices = Array.isArray(normalizedManagerData[managerActiveCategory]) ? normalizedManagerData[managerActiveCategory] : [];
+    const activeManagerCategory = managerActiveCategory || managerCategories[0] || '';
+    const currentCategoryServices = Array.isArray(normalizedManagerData[activeManagerCategory]) ? normalizedManagerData[activeManagerCategory] : [];
 
     const addManagerService = (service: ManagerService, cat: string) => {
         setManagerCart(prev => {
@@ -1843,16 +1850,6 @@ function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
 
     const managerTax = managerSubtotal * 0.03;
     const managerTotal = managerSubtotal + managerTax;
-
-    const formatManagerPrice = (val: number) => {
-        const str = Math.round(val).toString();
-        let res = '';
-        for (let i = str.length - 1, j = 0; i >= 0; i--, j++) {
-            if (j > 0 && j % 3 === 0) res = '.' + res;
-            res = str[i] + res;
-        }
-        return '$' + res;
-    };
 
     const managerOutputAd = useMemo(() => {
         if (!Array.isArray(managerCart) || managerCart.length === 0) return '';
@@ -1947,7 +1944,7 @@ function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
                                 <button
                                     key={cat}
                                     onClick={() => setManagerActiveCategory(cat)}
-                                    className={`px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider whitespace-nowrap transition-all border shadow-sm ${managerActiveCategory === cat ? 'bg-brand-500 text-white border-brand-600 shadow-brand-200' : 'bg-white text-neutral-500 border-neutral-200 hover:border-brand-300 hover:text-brand-500'}`}
+                                    className={`px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider whitespace-nowrap transition-all border shadow-sm ${activeManagerCategory === cat ? 'bg-brand-500 text-white border-brand-600 shadow-brand-200' : 'bg-white text-neutral-500 border-neutral-200 hover:border-brand-300 hover:text-brand-500'}`}
                                 >
                                     {formatCategory(cat)}
                                 </button>
@@ -1957,10 +1954,10 @@ function ManagerForm({ data: managerSourceData }: { data: ManagerData }) {
 
                     <div className="grid grid-cols-1 gap-2 max-h-[400px] overflow-y-auto pr-1 custom-scrollbar">
                         {currentCategoryServices.map((service, i) => (
-                            <button key={i} onClick={() => addManagerService(service, managerActiveCategory)} className="flex items-center justify-between p-4 bg-white border border-neutral-300 rounded-2xl hover:border-brand-400 hover:shadow-lg hover:-translate-y-0.5 transition-all text-left group">
+                            <button key={i} onClick={() => addManagerService(service, activeManagerCategory)} className="flex items-center justify-between p-4 bg-white border border-neutral-300 rounded-2xl hover:border-brand-400 hover:shadow-lg hover:-translate-y-0.5 transition-all text-left group">
                                 <div className="flex flex-col gap-0.5">
                                     <span className="text-sm font-bold text-neutral-700 group-hover:text-brand-500 transition-colors">{service.name}</span>
-                                    {(service.name || '').toLowerCase().includes('shoutout') && (service.name || '').toLowerCase().includes('cnn') && ((service.name || '').toLowerCase().includes('organisation') || (managerActiveCategory || '').toLowerCase().includes('organisation')) && (
+                                    {(service.name || '').toLowerCase().includes('shoutout') && (service.name || '').toLowerCase().includes('cnn') && ((service.name || '').toLowerCase().includes('organisation') || (activeManagerCategory || '').toLowerCase().includes('organisation')) && (
                                         <span className="text-[9px] font-bold text-amber-500 uppercase tracking-widest bg-amber-50 px-1.5 py-0.5 rounded w-fit mt-1">First {freeCnnSlots} free, then 90k</span>
                                     )}
                                 </div>
@@ -2647,7 +2644,7 @@ export default function App() {
     // Settings Modal States
     const [showSettings, setShowSettings] = useState(false);
     const [settingsTab, setSettingsTab] = useState<'config' | 'users' | 'sessions'>('config');
-    const [config, setConfig] = useState({ doc1_url: '', templates_url: '', cars_url: '', manager_url: '', supervisor_url: '', last_updated: 'Never' });
+    const [config, setConfig] = useState({ doc1_url: '', templates_url: '', cars_url: '', manager_url: '', supervisor_url: '', copy_paste_url: '', last_updated: 'Never' });
     const [configSaving, setConfigSaving] = useState(false);
     const [usersList, setUsersList] = useState<{ name: string; pin: string; role: string; suspended?: boolean; suspendReason?: string; currentLocation?: string; previousLocation?: string; lastLoginIP?: string }[]>([]);
     const [newUserName, setNewUserName] = useState('');
@@ -2678,6 +2675,7 @@ export default function App() {
     const [parsedData, setParsedData] = useState<ParsedData | null>(null);
     const [managerData, setManagerData] = useState<ManagerData>({});
     const [supervisorData, setSupervisorData] = useState<SupervisorData>({});
+    const [copyPasteData, setCopyPasteData] = useState<CopyPasteData>({});
     const [rawAdText, setRawAdText] = useState('');
     const [rawAdMeta, setRawAdMeta] = useState<{ active: boolean; sender: string; phone: string }>({
         active: false,
@@ -2853,7 +2851,7 @@ export default function App() {
         // If version mismatch or maintenance mode, only load from cache — never hit server
         if (forceCache || versionMismatch || maintenanceMode) {
             console.warn('[Data] Version mismatch, maintenance, or forced cache — loading from cache only');
-            const keys = ['parsedData', 'templateData', 'policyData', 'itemsData', 'managerData', 'supervisorData'];
+            const keys = ['parsedData', 'templateData', 'policyData', 'itemsData', 'managerData', 'supervisorData', 'copyPasteData'];
             keys.forEach(key => {
                 const cached = localStorage.getItem(`cache_${key}`);
                 if (cached) {
@@ -2864,6 +2862,7 @@ export default function App() {
                     if (key === 'itemsData') setItemsData(data);
                     if (key === 'managerData') setManagerData(data || {});
                     if (key === 'supervisorData') setSupervisorData(data || {});
+                    if (key === 'copyPasteData') setCopyPasteData(data || {});
                 } else if (key === 'parsedData') setParsedData({});
             });
             return;
@@ -2876,7 +2875,8 @@ export default function App() {
                 policyData: '/data/policy.json',
                 itemsData: '/data/items.json',
                 managerData: '/data/manager.json',
-                supervisorData: '/data/supervisor.json'
+                supervisorData: '/data/supervisor.json',
+                copyPasteData: '/data/copy_paste.json'
             };
 
             const fetchPromises = Object.entries(endpoints).map(async ([key, path]) => {
@@ -2904,6 +2904,7 @@ export default function App() {
                 if (key === 'itemsData') setItemsData(data);
                 if (key === 'managerData') setManagerData(data || {});
                 if (key === 'supervisorData') setSupervisorData(data || {});
+                if (key === 'copyPasteData') setCopyPasteData(data || {});
             });
         } catch (e: unknown) {
             console.error('Failed to fetch data:', errorMessage(e));
@@ -3170,6 +3171,7 @@ export default function App() {
             const [res] = await Promise.all([
                 authFetch('/sync', { method: 'POST' }),
                 authFetch('/sync/supervisor', { method: 'POST' }).catch(() => null),
+                authFetch('/sync/copy-paste', { method: 'POST' }).catch(() => null),
             ]);
             const data = await res.json();
 
@@ -3242,6 +3244,7 @@ export default function App() {
             case 'Rejections': return <MemoRejectionsForm />;
             case 'Manager': return <MemoManagerForm data={managerData} />;
             case 'Supervisor': return <MemoSupervisorTab data={supervisorData} />;
+            case 'Copy/Paste': return <MemoCopyPasteTab data={copyPasteData} />;
             default: return <MemoCarForm options={carOptions} stateValues={carStateValues} nameChanges={carNameChanges} />;
         }
     };
@@ -3297,7 +3300,7 @@ export default function App() {
     }, []);
 
     const renderRawAdBox = () => {
-        if (activeTab === 'Manager' || activeTab === 'Supervisor') return null;
+        if (activeTab === 'Manager' || activeTab === 'Supervisor' || activeTab === 'Copy/Paste') return null;
         return (
             <div className={`mb-5 rounded-xl border p-3.5 transition-colors ${rawAdMeta.active ? 'border-amber-500/70 bg-amber-500/10' : 'border-neutral-400 bg-neutral-50/80'}`}>
                 <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
@@ -3706,6 +3709,10 @@ export default function App() {
                                 <div>
                                     <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Supervisor Questions Sheet URL</label>
                                     <input type="text" value={config.supervisor_url || ""} onChange={e => setConfig({ ...config, supervisor_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Copy/Paste Sheet URL</label>
+                                    <input type="text" value={config.copy_paste_url || ""} onChange={e => setConfig({ ...config, copy_paste_url: e.target.value })} placeholder="https://docs.google.com/spreadsheets/d/.../export?format=xlsx" className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500 placeholder:text-neutral-400" />
                                 </div>
                                 <p className="text-[10px] text-neutral-500 font-mono text-right">Last: {config.last_updated}</p>
                                 {configSavingMsg && <p className={`text-[10px] font-mono text-center ${configSavingMsg.startsWith('✓') ? 'text-green-600' : 'text-red-500'}`}>{configSavingMsg}</p>}

@@ -92,6 +92,7 @@ const configObj = readJsonSafe(
         cars_url: '',
         manager_url: '',
         supervisor_url: '',
+        copy_paste_url: '',
         last_updated: 'Never',
     })
 );
@@ -120,6 +121,7 @@ const datasetFiles = [
     'items.json',
     'manager.json',
     'supervisor.json',
+    'copy_paste.json',
     'config.json',
 ];
 

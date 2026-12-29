@@ -314,11 +314,12 @@ async function runSync() {
     const cars_url = formatUrl(conf.cars_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/16EmEoyqlrmxRuPMSwWkxw80oEifwjjpe5AOqYhb70Yc/export?format=xlsx";
     const manager_url = formatUrl(conf.manager_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/18-GQo3-KdcVHGJwlwa0TrmwkxLPmDDTHxDz4HR8FUAc/export?format=xlsx";
     const supervisor_url = formatUrl(conf.supervisor_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/1nQDPv9U6jxYLVPSh0TH7esJkKLlg88IgoJjvbPFe2So/export?format=xlsx";
+    const copy_paste_url = conf.copy_paste_url ? formatUrl(conf.copy_paste_url, 'xlsx') : '';
 
     const tempDir = path.join(DATA_DIR, '_temp');
     if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
 
-    await Promise.all([
+    const downloads = [
         downloadText(doc1_url).then(text => {
             fs.writeFileSync(path.join(DATA_DIR, 'policy.json'), JSON.stringify({ "LifeInvader_Internal_Policy": text }, null, 2));
         }),
@@ -326,7 +327,11 @@ async function runSync() {
         downloadFile(cars_url, path.join(tempDir, '_cars.xlsx')),
         downloadFile(manager_url, path.join(tempDir, '_manager.xlsx')),
         downloadFile(supervisor_url, path.join(tempDir, '_supervisor.xlsx'))
-    ]);
+    ];
+    if (copy_paste_url) {
+        downloads.push(downloadFile(copy_paste_url, path.join(tempDir, '_copy_paste.xlsx')));
+    }
+    await Promise.all(downloads);
 
     // Parse manager xlsx — each sheet tab is a category
     const managerResult = {};
@@ -376,6 +381,61 @@ async function runSync() {
         supervisorResult[sheetName] = questions;
     }
     fs.writeFileSync(path.join(DATA_DIR, 'supervisor.json'), JSON.stringify(supervisorResult, null, 2));
+
+    // Parse optional copy/paste xlsx — each sheet tab is a category of premade snippets
+    const copyPasteTempPath = path.join(tempDir, '_copy_paste.xlsx');
+    const copyPasteDestPath = path.join(DATA_DIR, 'copy_paste.json');
+    if (copy_paste_url && fs.existsSync(copyPasteTempPath)) {
+        const copyPasteResult = {};
+        let wbCopyPaste;
+        try {
+            wbCopyPaste = xlsx.readFile(copyPasteTempPath);
+        } catch (e) {
+            throw new Error(`Failed to parse copy/paste file. Google Docs might have returned an HTML error or login page instead of the file. Original error: ${e.message}`);
+        }
+        const splitList = (val) => val == null ? [] : String(val).trim().split(/\s*\|\|\s*|\r?\n/).map(s => s.trim()).filter(Boolean);
+        const findCol = (hdr, aliases) => hdr.findIndex(h => aliases.includes(h));
+        for (const sheetName of wbCopyPaste.SheetNames) {
+            const rows = xlsx.utils.sheet_to_json(wbCopyPaste.Sheets[sheetName], { header: 1, raw: false });
+            if (!Array.isArray(rows) || rows.length === 0) continue;
+            const header = (rows[0] || []).map(c => String(c ?? '').trim().toUpperCase());
+            let titleIdx = findCol(header, ['TITLE', 'LABEL', 'HEADING', 'SHORTCUT', 'NAME']);
+            let textIdx = findCol(header, ['TEXT', 'TEMPLATE', 'MESSAGE', 'CONTENT', 'BODY', 'COPY', 'SNIPPET', 'AD']);
+            const catIdx = findCol(header, ['CATEGORY', 'GROUP', 'TAG', 'SECTION']);
+            const addIdx = findCol(header, ['ADDITIONS', 'ADDITION', 'EXTRAS', 'EXTRA', 'ADD']);
+            const exclIdx = findCol(header, ['EXCLUSIONS', 'EXCLUSION', 'EXCLUDE', 'REMOVE', 'OMIT']);
+            const offsetIdx = findCol(header, ['OFFSET', 'HOURS', 'OFFSET_HOURS', 'UK_OFFSET', 'ADD_HOURS']);
+            const hasHeader = textIdx >= 0 || titleIdx >= 0 || catIdx >= 0 || addIdx >= 0 || exclIdx >= 0 || offsetIdx >= 0;
+            const startRow = hasHeader ? 1 : 0;
+            if (!hasHeader) {
+                titleIdx = (rows[0] || []).length <= 1 ? -1 : 0;
+                textIdx = (rows[0] || []).length <= 1 ? 0 : 1;
+            } else if (textIdx < 0) {
+                textIdx = titleIdx === 0 ? 1 : 0;
+            }
+            const items = [];
+            for (let i = startRow; i < rows.length; i++) {
+                const row = rows[i];
+                if (!Array.isArray(row)) continue;
+                const text = String(row[textIdx] ?? '').trim();
+                if (!text) continue;
+                const title = titleIdx >= 0 ? String(row[titleIdx] ?? '').trim() : '';
+                const entry = { title: title || `Snippet ${items.length + 1}`, text };
+                if (catIdx >= 0 && String(row[catIdx] ?? '').trim()) entry.category = String(row[catIdx]).trim();
+                if (addIdx >= 0) { const a = splitList(row[addIdx]); if (a.length) entry.additions = a; }
+                if (exclIdx >= 0) { const x = splitList(row[exclIdx]); if (x.length) entry.exclusions = x; }
+                if (offsetIdx >= 0 && row[offsetIdx] != null && String(row[offsetIdx]).trim() !== '') {
+                    const num = Number(String(row[offsetIdx]).trim());
+                    if (Number.isFinite(num)) entry.offsetHours = num;
+                }
+                items.push(entry);
+            }
+            if (items.length > 0) copyPasteResult[sheetName] = items;
+        }
+        fs.writeFileSync(copyPasteDestPath, JSON.stringify(copyPasteResult, null, 2));
+    } else if (!fs.existsSync(copyPasteDestPath)) {
+        fs.writeFileSync(copyPasteDestPath, '{}');
+    }
 
     const templatesData = {};
     let wbTemplates;
@@ -1037,7 +1097,7 @@ async function handleRequest(req, res) {
 // ─── Boot ───
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 // Use the bundled data on a fresh checkout without requiring a remote sync.
-for (const filename of ['config.json', 'parsed_items.json', 'templates.json', 'policy.json', 'items.json', 'manager.json', 'supervisor.json']) {
+for (const filename of ['config.json', 'parsed_items.json', 'templates.json', 'policy.json', 'items.json', 'manager.json', 'supervisor.json', 'copy_paste.json']) {
     const destination = path.join(DATA_DIR, filename);
     const source = path.join(__dirname, '..', filename);
     if (!fs.existsSync(destination) && fs.existsSync(source)) {
