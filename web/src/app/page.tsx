@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef, useEffectEvent, createRef, memo } from 'react';
+import { useState, useMemo, useEffect, useRef, useEffectEvent, useSyncExternalStore, createRef, memo } from 'react';
 import Image from 'next/image';
 import { errorMessage } from '@/lib/errors';
 import { downloadDocumentPdf } from '@/lib/pdf-generator';
 import { useBrowserPolling } from '@/lib/use-browser-polling';
 import { retainUnchangedRecords } from '@/lib/browser-polling';
+import MemoSupervisorTab from '@/components/SupervisorTab';
+import type { SupervisorData } from '@/lib/supervisor';
 import bundledCarNameChanges from '../../../car_name_changes.json';
 import { normalizeCarName, resolveCarName } from '../../../car_names';
 
@@ -29,7 +31,7 @@ type ChatUser = { name: string; unread: number; lastMessage: string; lastTs: num
 // import parsedItems from '../../../parsed_items.json';
 // import templatesRaw from '../../../templates.json';
 
-const CATEGORIES = ['Car Ads', 'House Ads', 'Items & Clothing', 'Business Ads', 'Work Ads', 'Dating Ads', 'Others', 'Manager', 'Templates', 'Rejections'];
+const CATEGORIES = ['Car Ads', 'House Ads', 'Items & Clothing', 'Business Ads', 'Work Ads', 'Dating Ads', 'Others', 'Manager', 'Supervisor', 'Templates', 'Rejections'];
 const CLIENT_API_VERSION = 3;
 
 const GLOBAL_LOCATIONS = [
@@ -178,12 +180,43 @@ function formatQty(val: string): string {
     return res;
 }
 
+const subscribeNoop = () => () => {};
+
+function isEmbeddedInDashboard(): boolean {
+    return typeof window !== 'undefined' && window.parent !== window;
+}
+
+function useIsEmbedded(): boolean {
+    return useSyncExternalStore(subscribeNoop, isEmbeddedInDashboard, () => false);
+}
+
+function sendAdToDashboard(text: string, tabName?: string): boolean {
+    const clean = (text || '').trim();
+    if (!clean || !isEmbeddedInDashboard()) return false;
+    try {
+        window.parent.postMessage(
+            { type: 'LI_SEND_AD', text: clean, tabName: tabName || '' },
+            window.location.origin
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function CopyBox({ text, tabName }: { text: string, tabName?: string }) {
     const [copied, setCopied] = useState(false);
+    const [sent, setSent] = useState(false);
+    const embedded = useIsEmbedded();
     const handleCopy = () => {
         navigator.clipboard.writeText(text);
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
+    };
+    const handleSendToBot = () => {
+        if (!sendAdToDashboard(text, tabName)) return;
+        setSent(true);
+        setTimeout(() => setSent(false), 2000);
     };
     return (
         <div className="mt-6 flex flex-col gap-2">
@@ -192,15 +225,29 @@ function CopyBox({ text, tabName }: { text: string, tabName?: string }) {
                 <textarea
                     readOnly
                     value={text}
-                    className="w-full h-24 p-5 bg-neutral-100 border border-neutral-400 rounded-xl text-neutral-900 font-mono text-sm resize-none focus:outline-none focus:border-brand-500 transition-colors"
+                    className={`w-full ${embedded ? 'h-28 pb-14' : 'h-24'} p-5 bg-neutral-100 border border-neutral-400 rounded-xl text-neutral-900 font-mono text-sm resize-none focus:outline-none focus:border-brand-500 transition-colors`}
                 />
-                <button
-                    onClick={handleCopy}
-                    disabled={!text}
-                    className="absolute bottom-4 right-4 bg-brand-500 hover:bg-brand-400 text-white px-6 py-2 rounded-lg font-bold tracking-wide transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                    {copied ? "Copied!" : "Copy AD"}
-                </button>
+                <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                    {embedded && (
+                        <button
+                            type="button"
+                            onClick={handleSendToBot}
+                            disabled={!text}
+                            title="Send formatted ad and category to Ez Life Ads Control Editor"
+                            className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg font-bold text-xs sm:text-sm tracking-wide transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            {sent ? "Sent to Bot ✓" : "Send to Bot"}
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={handleCopy}
+                        disabled={!text}
+                        className="bg-brand-500 hover:bg-brand-400 text-white px-5 py-2 rounded-lg font-bold text-xs sm:text-sm tracking-wide transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                        {copied ? "Copied!" : "Copy AD"}
+                    </button>
+                </div>
                 {tabName && <p className="absolute bottom-[-20px] right-4 font-bold text-[10px] uppercase leading-tight text-orange-700">⚠ Change category to {tabName} before posting.</p>}
             </div>
         </div>
@@ -2600,7 +2647,7 @@ export default function App() {
     // Settings Modal States
     const [showSettings, setShowSettings] = useState(false);
     const [settingsTab, setSettingsTab] = useState<'config' | 'users' | 'sessions'>('config');
-    const [config, setConfig] = useState({ doc1_url: '', templates_url: '', cars_url: '', manager_url: '', last_updated: 'Never' });
+    const [config, setConfig] = useState({ doc1_url: '', templates_url: '', cars_url: '', manager_url: '', supervisor_url: '', last_updated: 'Never' });
     const [configSaving, setConfigSaving] = useState(false);
     const [usersList, setUsersList] = useState<{ name: string; pin: string; role: string; suspended?: boolean; suspendReason?: string; currentLocation?: string; previousLocation?: string; lastLoginIP?: string }[]>([]);
     const [newUserName, setNewUserName] = useState('');
@@ -2630,6 +2677,15 @@ export default function App() {
 
     const [parsedData, setParsedData] = useState<ParsedData | null>(null);
     const [managerData, setManagerData] = useState<ManagerData>({});
+    const [supervisorData, setSupervisorData] = useState<SupervisorData>({});
+    const [rawAdText, setRawAdText] = useState('');
+    const [rawAdMeta, setRawAdMeta] = useState<{ active: boolean; sender: string; phone: string }>({
+        active: false,
+        sender: '',
+        phone: '',
+    });
+    const [rawAdCopied, setRawAdCopied] = useState(false);
+    const lastManualIdRef = useRef<number | null>(null);
     const [templateData, setTemplateData] = useState<Record<string, unknown>>({});
     const [policyData, setPolicyData] = useState<Record<string, string> | null>(null);
     const [, setItemsData] = useState<Record<string, unknown> | null>(null);
@@ -2797,7 +2853,7 @@ export default function App() {
         // If version mismatch or maintenance mode, only load from cache — never hit server
         if (forceCache || versionMismatch || maintenanceMode) {
             console.warn('[Data] Version mismatch, maintenance, or forced cache — loading from cache only');
-            const keys = ['parsedData', 'templateData', 'policyData', 'itemsData', 'managerData'];
+            const keys = ['parsedData', 'templateData', 'policyData', 'itemsData', 'managerData', 'supervisorData'];
             keys.forEach(key => {
                 const cached = localStorage.getItem(`cache_${key}`);
                 if (cached) {
@@ -2807,6 +2863,7 @@ export default function App() {
                     if (key === 'policyData') setPolicyData(data);
                     if (key === 'itemsData') setItemsData(data);
                     if (key === 'managerData') setManagerData(data || {});
+                    if (key === 'supervisorData') setSupervisorData(data || {});
                 } else if (key === 'parsedData') setParsedData({});
             });
             return;
@@ -2818,7 +2875,8 @@ export default function App() {
                 templateData: '/data/templates.json',
                 policyData: '/data/policy.json',
                 itemsData: '/data/items.json',
-                managerData: '/data/manager.json'
+                managerData: '/data/manager.json',
+                supervisorData: '/data/supervisor.json'
             };
 
             const fetchPromises = Object.entries(endpoints).map(async ([key, path]) => {
@@ -2845,6 +2903,7 @@ export default function App() {
                 if (key === 'policyData') setPolicyData(data);
                 if (key === 'itemsData') setItemsData(data);
                 if (key === 'managerData') setManagerData(data || {});
+                if (key === 'supervisorData') setSupervisorData(data || {});
             });
         } catch (e: unknown) {
             console.error('Failed to fetch data:', errorMessage(e));
@@ -3105,12 +3164,13 @@ export default function App() {
         setProgress(0);
         setDownloading(true);
         setFunnyMsg("Fetching fresh data from the Google gremlins... 👾");
-        // POST /sync only dispatches a GitHub Actions run; D1's lastUpdated
-        // changes ~1 minute later when that run ingests the new data. Poll
-        // /sync/status until it actually moves instead of reloading early.
-        const previousSyncTime = lastSyncRaw ? new Date(lastSyncRaw).getTime() : 0;
         try {
-            const res = await authFetch('/sync', { method: 'POST' });
+            // Sync supervisor questions in a separate Worker invocation to stay
+            // well under the Free plan's 50-subrequest-per-invocation limit.
+            const [res] = await Promise.all([
+                authFetch('/sync', { method: 'POST' }),
+                authFetch('/sync/supervisor', { method: 'POST' }).catch(() => null),
+            ]);
             const data = await res.json();
 
             if (res.status === 429) {
@@ -3119,34 +3179,14 @@ export default function App() {
             }
             if (!res.ok) throw new Error(data.error || 'Sync failed');
 
-            const dispatchedAt = (data.lastUpdated ? new Date(data.lastUpdated).getTime() : NaN) || Date.now();
-            const deadline = Date.now() + 3 * 60 * 1000;
-            let ingestedAt: string | null = null;
-            while (!ingestedAt && Date.now() < deadline) {
-                await new Promise((resolve) => setTimeout(resolve, 5000));
-                try {
-                    const statusRes = DIRECT_URL
-                        ? await fetch(`${DIRECT_URL}/sync/status`, { method: 'GET', mode: 'cors', cache: 'no-store' }).catch(() => authFetch('/sync/status', { cache: 'no-store' }))
-                        : await authFetch('/sync/status', { cache: 'no-store' });
-                    if (!statusRes.ok) continue;
-                    const status = await statusRes.json();
-                    const statusTime = status.lastUpdated ? new Date(status.lastUpdated).getTime() : NaN;
-                    if (!Number.isNaN(statusTime) && statusTime > previousSyncTime && statusTime >= dispatchedAt) {
-                        ingestedAt = status.lastUpdated;
-                    }
-                } catch { /* transient network error — keep polling until the deadline */ }
-            }
-            if (!ingestedAt) {
-                throw new Error("Sync started on the server but hasn't finished yet — wait a minute, then reload. If it keeps happening, check the GitHub Actions sync run.");
-            }
-
+            const syncedIso = data.lastUpdated || new Date().toISOString();
+            await fetchAllData(false);
             setProgress(100);
-            setLastSyncDate(new Date(ingestedAt).toLocaleString(undefined, { timeZoneName: 'short' }));
-            setLastSyncRaw(ingestedAt);
+            setLastSyncDate(new Date(syncedIso).toLocaleString(undefined, { timeZoneName: 'short' }));
+            setLastSyncRaw(syncedIso);
             setSyncReminderDismissed(true);
             setFunnyMsg("Sync complete! Data updated on the server. ✨");
-            // Full page reload only after the server has the new data
-            setTimeout(() => window.location.reload(), 800);
+            setTimeout(() => { setProgress(0); setFunnyMsg(''); }, 2200);
         } catch (e: unknown) {
             setProgress(0);
             setFunnyMsg(errorMessage(e) || "Sync failed! 💥");
@@ -3201,8 +3241,111 @@ export default function App() {
             case 'Templates': return <MemoTemplatesForm templates={processedTemplates} />;
             case 'Rejections': return <MemoRejectionsForm />;
             case 'Manager': return <MemoManagerForm data={managerData} />;
+            case 'Supervisor': return <MemoSupervisorTab data={supervisorData} />;
             default: return <MemoCarForm options={carOptions} stateValues={carStateValues} nameChanges={carNameChanges} />;
         }
+    };
+
+    const handleParentMessage = useEffectEvent((ev: MessageEvent) => {
+        if (ev.origin !== window.location.origin || !ev.data) return;
+        if (ev.data.type === 'FM_SYNC_COMPLETE') {
+            fetchAllData(false);
+            return;
+        }
+        if (ev.data.type === 'FM_MANUAL_WAIT') {
+            const active = Boolean(ev.data.active);
+            const incoming = String(ev.data.raw_text || '');
+            const sender = String(ev.data.sender || '');
+            const phone = String(ev.data.phone || '');
+            const manualId = ev.data.manual_id ?? null;
+            setRawAdMeta({ active, sender, phone });
+            if (active && incoming) {
+                if (manualId !== lastManualIdRef.current) {
+                    lastManualIdRef.current = manualId;
+                    setRawAdText(incoming);
+                }
+            } else if (!active && lastManualIdRef.current !== null) {
+                lastManualIdRef.current = null;
+                if (incoming) setRawAdText(incoming);
+            }
+        }
+    });
+
+    useEffect(() => {
+        if (!isEmbeddedInDashboard()) return;
+        let lastPing = 0;
+        const notifyActivity = () => {
+            const now = Date.now();
+            if (now - lastPing < 3000) return;
+            lastPing = now;
+            try {
+                window.parent.postMessage({ type: 'LI_USER_ACTIVITY' }, window.location.origin);
+            } catch { }
+        };
+        const onParentMsg = (ev: MessageEvent) => handleParentMessage(ev);
+        window.addEventListener('input', notifyActivity, true);
+        window.addEventListener('pointerdown', notifyActivity, true);
+        window.addEventListener('message', onParentMsg);
+        try {
+            window.parent.postMessage({ type: 'LI_FRAME_READY' }, window.location.origin);
+        } catch { }
+        return () => {
+            window.removeEventListener('input', notifyActivity, true);
+            window.removeEventListener('pointerdown', notifyActivity, true);
+            window.removeEventListener('message', onParentMsg);
+        };
+    }, []);
+
+    const renderRawAdBox = () => {
+        if (activeTab === 'Manager' || activeTab === 'Supervisor') return null;
+        return (
+            <div className={`mb-5 rounded-xl border p-3.5 transition-colors ${rawAdMeta.active ? 'border-amber-500/70 bg-amber-500/10' : 'border-neutral-400 bg-neutral-50/80'}`}>
+                <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <label htmlFor="raw-ad-reference-input" className="text-xs font-bold uppercase tracking-wider text-neutral-700">
+                            Raw Ad to Edit
+                        </label>
+                        {rawAdMeta.active && (
+                            <span className="text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-amber-500/20 text-amber-500 border border-amber-500/40">
+                                Live from FiveM{rawAdMeta.sender ? ` · ${rawAdMeta.sender}` : ''}{rawAdMeta.phone ? ` (${rawAdMeta.phone})` : ''}
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            disabled={!rawAdText}
+                            onClick={() => {
+                                if (!rawAdText) return;
+                                navigator.clipboard.writeText(rawAdText);
+                                setRawAdCopied(true);
+                                setTimeout(() => setRawAdCopied(false), 1500);
+                            }}
+                            className="px-2.5 py-1 rounded-md text-[11px] font-bold border border-neutral-400 bg-neutral-100 text-neutral-700 hover:bg-neutral-200 disabled:opacity-40 transition-colors"
+                        >
+                            {rawAdCopied ? 'Copied ✓' : 'Copy Raw'}
+                        </button>
+                        {rawAdText && (
+                            <button
+                                type="button"
+                                onClick={() => setRawAdText('')}
+                                className="px-2.5 py-1 rounded-md text-[11px] font-bold border border-neutral-400 bg-neutral-100 text-neutral-600 hover:bg-neutral-200 transition-colors"
+                            >
+                                Clear
+                            </button>
+                        )}
+                    </div>
+                </div>
+                <textarea
+                    id="raw-ad-reference-input"
+                    rows={2}
+                    value={rawAdText}
+                    onChange={(e) => setRawAdText(e.target.value)}
+                    placeholder="Incoming raw ad from FiveM appears here automatically (or paste a raw ad to reference while editing)..."
+                    className="w-full bg-neutral-100 border border-neutral-400 rounded-lg p-2.5 text-neutral-900 font-mono text-sm resize-y focus:outline-none focus:border-brand-500 transition-colors"
+                />
+            </div>
+        );
     };
 
     // Admin: load config from server
@@ -3559,6 +3702,10 @@ export default function App() {
                                 <div>
                                     <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Manager Prices Sheet URL</label>
                                     <input type="text" value={config.manager_url || ""} onChange={e => setConfig({ ...config, manager_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
+                                </div>
+                                <div>
+                                    <label className="text-xs font-bold text-neutral-600 uppercase mb-1 block">Supervisor Questions Sheet URL</label>
+                                    <input type="text" value={config.supervisor_url || ""} onChange={e => setConfig({ ...config, supervisor_url: e.target.value })} className="w-full bg-neutral-50 border border-neutral-300 p-2 text-xs font-mono rounded-md text-neutral-800 outline-none focus:border-brand-500" />
                                 </div>
                                 <p className="text-[10px] text-neutral-500 font-mono text-right">Last: {config.last_updated}</p>
                                 {configSavingMsg && <p className={`text-[10px] font-mono text-center ${configSavingMsg.startsWith('✓') ? 'text-green-600' : 'text-red-500'}`}>{configSavingMsg}</p>}
@@ -3984,6 +4131,7 @@ export default function App() {
                             ))}
                         </div>
                         <div className="flex-1 p-8 overflow-y-auto">
+                            {renderRawAdBox()}
                             {renderForm()}
                         </div>
                     </div>
@@ -3997,6 +4145,7 @@ export default function App() {
                             ))}
                         </div>
                         <div className="p-8">
+                            {renderRawAdBox()}
                             {renderForm()}
                         </div>
                     </>

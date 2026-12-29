@@ -118,6 +118,7 @@ async function main() {
     const templates_url = conf.templates_url || "https://docs.google.com/spreadsheets/d/1jtNsrDClzDFAEWkTi2xgzuCHKOWy5Rw0tt0XS1gy6PY/export?format=xlsx";
     const cars_url = conf.cars_url || "https://docs.google.com/spreadsheets/d/16EmEoyqlrmxRuPMSwWkxw80oEifwjjpe5AOqYhb70Yc/export?format=xlsx";
     const manager_url = conf.manager_url || "https://docs.google.com/spreadsheets/d/18-GQo3-KdcVHGJwlwa0TrmwkxLPmDDTHxDz4HR8FUAc/export?format=xlsx";
+    const supervisor_url = conf.supervisor_url || "https://docs.google.com/spreadsheets/d/1nQDPv9U6jxYLVPSh0TH7esJkKLlg88IgoJjvbPFe2So/export?format=xlsx";
 
     await Promise.all([
         downloadText(doc1_url).then(text => {
@@ -126,7 +127,8 @@ async function main() {
         }),
         download(templates_url, '_templates.xlsx').then(() => console.log("[SYNC] Templates sheet downloaded.")),
         download(cars_url, '_cars.xlsx').then(() => console.log("[SYNC] Cars/Items sheet downloaded.")),
-        download(manager_url, '_manager.xlsx').then(() => console.log("[SYNC] Manager prices sheet downloaded."))
+        download(manager_url, '_manager.xlsx').then(() => console.log("[SYNC] Manager prices sheet downloaded.")),
+        download(supervisor_url, '_supervisor.xlsx').then(() => console.log("[SYNC] Supervisor questions sheet downloaded."))
     ]);
 
     // Parse manager xlsx — each sheet tab is a category
@@ -150,6 +152,35 @@ async function main() {
     }
     fs.writeFileSync('manager.json', JSON.stringify(managerResult, null, 2));
     console.log("[SYNC] Manager prices parsed.");
+
+    // Parse supervisor xlsx — each sheet tab is a difficulty (Easy, Medium, Hard, Very Hard)
+    const supervisorResult = {};
+    let wbSupervisor;
+    try {
+        wbSupervisor = xlsx.readFile('_supervisor.xlsx');
+    } catch (e) {
+        throw new Error(`Failed to parse supervisor questions file. Google Docs might have returned an HTML error or login page instead of the file. Original error: ${e.message}`);
+    }
+    for (const sheetName of wbSupervisor.SheetNames) {
+        const rows = xlsx.utils.sheet_to_json(wbSupervisor.Sheets[sheetName], { header: 1, raw: false });
+        if (!Array.isArray(rows) || rows.length < 2) continue;
+        const header = (rows[0] || []).map(c => String(c ?? '').trim().toUpperCase());
+        const qIdx = header.indexOf('QUESTION') >= 0 ? header.indexOf('QUESTION') : 0;
+        const aIdx = header.indexOf('ANSWER') >= 0 ? header.indexOf('ANSWER') : 1;
+        const cIdx = header.indexOf('CATEGORY') >= 0 ? header.indexOf('CATEGORY') : 2;
+        const questions = [];
+        for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (!Array.isArray(row)) continue;
+            const q = String(row[qIdx] ?? '').trim();
+            const a = String(row[aIdx] ?? '').trim();
+            const c = String(row[cIdx] ?? '').trim();
+            if (q && a) questions.push({ question: q, answer: a, category: c });
+        }
+        supervisorResult[sheetName] = questions;
+    }
+    fs.writeFileSync('supervisor.json', JSON.stringify(supervisorResult, null, 2));
+    console.log("[SYNC] Supervisor questions parsed.");
 
     console.log(); fs.writeFileSync('sync_progress.txt', String());
 
@@ -248,6 +279,8 @@ async function main() {
     // Clean up temp files
     if (fs.existsSync('_templates.xlsx')) fs.unlinkSync('_templates.xlsx');
     if (fs.existsSync('_cars.xlsx')) fs.unlinkSync('_cars.xlsx');
+    if (fs.existsSync('_manager.xlsx')) fs.unlinkSync('_manager.xlsx');
+    if (fs.existsSync('_supervisor.xlsx')) fs.unlinkSync('_supervisor.xlsx');
     if (fs.existsSync('items.xlsx')) fs.unlinkSync('items.xlsx');
     if (fs.existsSync('templates.xlsx')) fs.unlinkSync('templates.xlsx');
     if (fs.existsSync('cars.xlsx')) fs.unlinkSync('cars.xlsx');

@@ -131,13 +131,17 @@ async function main() {
     const managerUrl =
         formatGoogleUrl(conf.manager_url, 'xlsx') ||
         'https://docs.google.com/spreadsheets/d/18-GQo3-KdcVHGJwlwa0TrmwkxLPmDDTHxDz4HR8FUAc/export?format=xlsx';
+    const supervisorUrl =
+        formatGoogleUrl(conf.supervisor_url, 'xlsx') ||
+        'https://docs.google.com/spreadsheets/d/1nQDPv9U6jxYLVPSh0TH7esJkKLlg88IgoJjvbPFe2So/export?format=xlsx';
 
     console.log('[cf:sync] Downloading spreadsheets and policy...');
-    const [policyText, templatesBuf, carsBuf, managerBuf] = await Promise.all([
+    const [policyText, templatesBuf, carsBuf, managerBuf, supervisorBuf] = await Promise.all([
         fetchText(doc1Url),
         fetchBuffer(templatesUrl),
         fetchBuffer(carsUrl),
         fetchBuffer(managerUrl),
+        fetchBuffer(supervisorUrl),
     ]);
 
     const wbManager = xlsx.read(managerBuf, { type: 'buffer' });
@@ -152,6 +156,27 @@ async function main() {
             }
         }
         if (services.length > 0) managerData[sheetName] = services;
+    }
+
+    const wbSupervisor = xlsx.read(supervisorBuf, { type: 'buffer' });
+    const supervisorData = {};
+    for (const sheetName of wbSupervisor.SheetNames) {
+        const rows = xlsx.utils.sheet_to_json(wbSupervisor.Sheets[sheetName], { header: 1, raw: false });
+        if (!Array.isArray(rows) || rows.length < 2) continue;
+        const header = (rows[0] || []).map((c) => String(c ?? '').trim().toUpperCase());
+        const qIdx = header.indexOf('QUESTION') >= 0 ? header.indexOf('QUESTION') : 0;
+        const aIdx = header.indexOf('ANSWER') >= 0 ? header.indexOf('ANSWER') : 1;
+        const cIdx = header.indexOf('CATEGORY') >= 0 ? header.indexOf('CATEGORY') : 2;
+        const questions = [];
+        for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (!Array.isArray(row)) continue;
+            const q = String(row[qIdx] ?? '').trim();
+            const a = String(row[aIdx] ?? '').trim();
+            const c = String(row[cIdx] ?? '').trim();
+            if (q && a) questions.push({ question: q, answer: a, category: c });
+        }
+        supervisorData[sheetName] = questions;
     }
 
     const wbTemplates = xlsx.read(templatesBuf, { type: 'buffer' });
@@ -238,13 +263,14 @@ async function main() {
         files: {
             'policy.json': { LifeInvader_Internal_Policy: policyText },
             'manager.json': managerData,
+            'supervisor.json': supervisorData,
             'templates.json': templatesData,
             'items.json': itemsData,
             'parsed_items.json': parsedItems,
         },
     };
 
-    console.log(`[cf:sync] Pushing 5 datasets to ${appUrl}/api/auth/admin/ingest-data...`);
+    console.log(`[cf:sync] Pushing 6 datasets to ${appUrl}/api/auth/admin/ingest-data...`);
     const res = await fetch(`${appUrl}/api/auth/admin/ingest-data`, {
         method: 'POST',
         headers: {

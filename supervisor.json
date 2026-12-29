@@ -1,0 +1,220 @@
+{
+  "Easy": [
+    {
+      "question": "need house 1.5mil",
+      "answer": "Buying a house. Budget: $1.5 Million.",
+      "category": "Realestate"
+    },
+    {
+      "question": "selling atm 14m fcfs",
+      "answer": "Selling ATM business. Price: $14 Million.",
+      "category": "Business"
+    },
+    {
+      "question": "selling full r34 with visual kit for 10m",
+      "answer": "Selling “Annis Elegy R34” in full configuration with visual upgrades. Price: $10 Million.",
+      "category": "Auto"
+    },
+    {
+      "question": "hiring people for planting panel price:10k",
+      "answer": "Hiring workers for solar panel plantation. Salary: $10.000",
+      "category": "Work"
+    },
+    {
+      "question": "yellow lv desert mask for sell 1.8m",
+      "answer": "Selling yellow Lui Vi desert scarf mask. Price: $1.8 Million.",
+      "category": "Other"
+    },
+    {
+      "question": "buying weed seeds in bulk price 5k each",
+      "answer": "Cannot promote illegal items.",
+      "category": "Reject and Blacklist for 5 days"
+    },
+    {
+      "question": "need husband",
+      "answer": "Looking for a husband.",
+      "category": "Dating"
+    },
+    {
+      "question": "any apartment in city? budget 4m max",
+      "answer": "Buying an apartment in city. Budget: $4 Million.",
+      "category": "Realestate"
+    },
+    {
+      "question": "SELLING BAR NO 3, PRICE NEGO",
+      "answer": "Selling Bar №3. Price: Negotiable.",
+      "category": "Business"
+    },
+    {
+      "question": "selling lockpick 15k each, dm fast",
+      "answer": "Cannot promote illegal items.",
+      "category": "Reject and Blacklist for 5 days"
+    },
+    {
+      "question": "hiring workers at construction site. salary 10 k",
+      "answer": "Hiring workers at construction site. Salary: $10.000",
+      "category": "Work"
+    },
+    {
+      "question": "sell rp ticket 300k urgent",
+      "answer": "Selling grand gift. Price: $300.000",
+      "category": "Other"
+    },
+    {
+      "question": "sultan clasic full tune, 6m final",
+      "answer": "Selling “Sultan Classic” in full configuration. Price: $6 Million.",
+      "category": "Auto"
+    },
+    {
+      "question": "anyone for a date, tonight free",
+      "answer": "Looking for a date.",
+      "category": "Dating"
+    }
+  ],
+  "Medium": [
+    {
+      "question": "i selling schafter v6 blue colour, full modified tuning parts new fitted, turbo also there, price 14m",
+      "answer": "Selling “Benefactor Schafter V6” in full configuration with tuning parts and turbo kit. Price: $14 Million.",
+      "category": "Auto"
+    },
+    {
+      "question": "hello i want to sell my running bar no 4 in city, daily income is good, price 335m come fast buyer only",
+      "answer": "Selling Bar №4 in city. Price: $335 Million.",
+      "category": "Business"
+    },
+    {
+      "question": "i am selling house no 250 in vinewood hills, having garden and 25 parking space, fully furnished inside, price nego i m waiting buyer",
+      "answer": "Selling house №250 with a garden, 25 g.s. and custom interior in Vinewood Hills. Price: Negotiable.",
+      "category": "Real Estate"
+    },
+    {
+      "question": "my friend is selling bulletproof vest, 45k each price, genuine buyer contact fast",
+      "answer": "Cannot promote illegal items. Blacklist for 7 days",
+      "category": "Reject"
+    },
+    {
+      "question": "planning surprise gift for my wife, want fire ring 6m and demonic wings accessory, i have 8m",
+      "answer": "Buying animated fire ring accessory for women and animated demonic wings accessory. Budget: $6 Million and $8 Million respectively.",
+      "category": "Other"
+    },
+    {
+      "question": "boy, looking loyal girl for marry, have house and good job",
+      "answer": "Looking for a wife.",
+      "category": "Dating"
+    },
+    {
+      "question": "i need work as oilman, having 3 yrs experience in oil rigs, expected salary 70k per hr, waiting for call",
+      "answer": "Looking for work as a surveyor with 3 years of experience. Salary: $70.000 per hour.",
+      "category": "Work"
+    },
+    {
+      "question": "im looking for my friend arthur changretta, havent seen him for a long time",
+      "answer": "Cannot look for gods.",
+      "category": "Reject"
+    },
+    {
+      "question": "bro i have warehouse godown business in city, fully running with workers inside, selling reason going back village, 30m price",
+      "answer": "Selling Warehouse business in city. Price: $30 Million.",
+      "category": "Business"
+    },
+    {
+      "question": "selling my house no 77 in mirror park area, 30 garage space and 5 warehouse space, swimming pool also inside compound, buyer contact fast price nego",
+      "answer": "Selling house №77 with 30 g.s., 5 w.h. and swimming pool in Mirror Park. Price: Negotiable.",
+      "category": "Real Estate"
+    },
+    {
+      "question": "hello frnds i selling my manchez, full upgrade done just now, turbo kit fitted insurance also there, price 7m final no cheap offers",
+      "answer": "Selling “Manchez” in full configuration with insurance and turbo kit. Price: $7 Million.",
+      "category": "Auto"
+    },
+    {
+      "question": "selling animated unicorn tail for my sister 300k and kolex watch type 1 also, watch price 5m both urgent sale",
+      "answer": "Selling animated unicorn tail accessory and Kolex watch of type 1. Price: $300.000 and $5 Million respectively.",
+      "category": "Other"
+    },
+    {
+      "question": "i m new in city, need some frnds for hangout daily",
+      "answer": "Looking for friends.",
+      "category": "Dating"
+    },
+    {
+      "question": "i m need work as driver, 1 yr experience driving car and truck in city roads, expected salary 40k per hr call me anytime",
+      "answer": "Looking for work as a driver with 1 year of experience. Salary: $40.000 per hour.",
+      "category": "Work"
+    }
+  ],
+  "Hard": [
+    {
+      "question": "selling my coquette d10 red colour car, outer body kit and neon lights done, engine fully pro max upgraded, turbo mod fitted, asking 3500000 open for offers",
+      "answer": "Selling “Coquette D10” with visual upgrades, tuning parts and turbo kit. Price: $3.5 Million.",
+      "category": "Auto"
+    },
+    {
+      "question": "i selling fresh juice pack and weed seeds by kilo, special combo offer buy juice get seeds free, anyone interested dm",
+      "answer": "Cannot promote weed seeds.",
+      "category": "Reject and Blacklist for 5 days"
+    },
+    {
+      "question": "i want buy a house in vinewood hills, garden needed, 9 cars parking space and 3 cars warehouse space, swimming pool also must, total budget 45000000 ready cash",
+      "answer": "Buying a house with a garden, 9 g.s., 3 w.h. and swimming pool in Vinewood Hills. Budget: $45 Million.",
+      "category": "Real Estate"
+    },
+    {
+      "question": "tattoo shop inside the mall which is 273 on gps have goos prices, there should be a template number 1",
+      "answer": "Tattoo Studio №7 inside the MALL in CITY (№273 on GPS) brings PERMANENT 50% DISCOUNT! Expert artists, clean studio, bold designs, perfect ink.",
+      "category": "Discount"
+    },
+    {
+      "question": "my friend gifted me this tight mask type 13 last month, i dont use it now selling for 900000 buyer contact fast",
+      "answer": "Selling tight mask of type 13. Price: $900.000",
+      "category": "Other"
+    },
+    {
+      "question": "i m selling my petrol pump business near highway road, daily fuel sales very high and profit also good, owner going abroad so give your best offer",
+      "answer": "Selling Gas Station business. Price: Negotiable.",
+      "category": "Businesses"
+    },
+    {
+      "question": "plz help me find my old friend Issy Mintzz, she moved city long time ago, i just want to talk to her once, anyone know where she is",
+      "answer": "Looking for Issy Mintzzz.",
+      "category": "Dating"
+    }
+  ],
+  "Very Hard": [
+    {
+      "question": "my brother got caught in a fight case near mission row, police took his phone and license, i need a good advocate who can talk in court and settle case quickly, i will pay 3 lakh urget",
+      "answer": "Hiring a lawyer. Salary: $300.000",
+      "category": "Work"
+    },
+    {
+      "question": "i want to dispose my dream outlet near city mall, its a 24x7 kirana type shop running since 2 yrs with loyal customers, selling reason shifting abroad, give best offer fast",
+      "answer": "Selling 24/7 Store business near mall. Price: Negotiable.",
+      "category": "Business"
+    },
+    {
+      "question": "i have budget around 250000000 for new home, need big villa type house in vinewood hills facing valley view, garden must, parking for 25 cars and warehouse for 3 cars space, also swimming pool for kids",
+      "answer": "Buying a mansion with a garden, 25 g.s., 3 w.h., swimming pool and a good view in Vinewood Hills. Budget: $250 Million.",
+      "category": "Real Estate"
+    },
+    {
+      "question": "i selling cabbage seeds, pumpkin seeds and cannabis seeds in bulk, all fresh stock available anyone want contact fast",
+      "answer": "Cannot promote illegal items. Blacklist for 5 days (cannabis seeds)",
+      "category": "Reject"
+    },
+    {
+      "question": "looking to buy a sports car with everything top end, neon underglow lights fitted, max chip tuning done, turbo kit present but no insurance needed, total budget 18 mill only",
+      "answer": "Buying a car in full configuration with visual upgrades, tuning parts and turbo kit. Budget: $18 Million.",
+      "category": "Auto"
+    },
+    {
+      "question": "Store 24/7 №6 in Vinewood Hills is offering a 50% discount on all items!",
+      "answer": "Store 24/7 №6 in Vinewood Hills is offering a 50% discount on all items!",
+      "category": "Discount"
+    },
+    {
+      "question": "i have bright yellow luminous trousers type 9, i can sell for 4 million or exchange with mens black lumi pants if anyone interested",
+      "answer": "Selling or trading yellow luminous trousers of type 9 for black luminous trousers for men. Price: $4 Million.",
+      "category": "Other"
+    }
+  ]
+}

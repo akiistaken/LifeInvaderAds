@@ -138,6 +138,7 @@ const ALLOWED_DATASETS = new Set([
     'policy.json',
     'items.json',
     'manager.json',
+    'supervisor.json',
     'config.json',
 ]);
 
@@ -329,6 +330,7 @@ const SYNC_MANAGER_TITLES = [
     'Invaiders', 'Political Parties', 'Families', 'Parties',
     'Southside Influencers',
 ];
+const SYNC_SUPERVISOR_TITLES = ['Easy', 'Medium', 'Hard', 'Very Hard'];
 const SYNC_STORE_KEYS: Record<string, string> = {
     '24/7 Store': '247 Store',
     'Misc / Own Business': 'Misc  Own Business',
@@ -342,6 +344,7 @@ const SYNC_DEFAULT_IDS = {
     templates: '1ZyY6Ra1B8LECTRPu55vEtd7_LYCcucnHcqkKdbfSfoI',
     cars: '1JRnWPhrh3ZoObE0RFnsdMJr53AyLld0-cgARPKMyB2I',
     manager: '18-GQo3-KdcVHGJwlwa0TrmwkxLPmDDTHxDz4HR8FUAc',
+    supervisor: '1nQDPv9U6jxYLVPSh0TH7esJkKLlg88IgoJjvbPFe2So',
 };
 
 type SheetCell = string | number | boolean | null;
@@ -757,6 +760,58 @@ async function syncDatasetsFromGoogleSheets(db: D1Database): Promise<{ lastUpdat
     return { lastUpdated: nowIso, updatedFiles: Object.keys(files) };
 }
 
+async function syncSupervisorFromGoogleSheets(db: D1Database): Promise<{ lastUpdated: string; totalQuestions: number; counts: Record<string, number> }> {
+    const startedAt = Date.now();
+    const cfg = await getAppState<Record<string, unknown>>(db, 'config', {});
+    const supervisorId = spreadsheetIdFromUrl(cfg.supervisor_url as string | undefined, SYNC_DEFAULT_IDS.supervisor);
+
+    const entries = await Promise.all(
+        SYNC_SUPERVISOR_TITLES.map(async (title) => {
+            const matrix = await fetchSheetMatrix(supervisorId, title, { formatted: true, templateDates: false });
+            return [title, matrix] as const;
+        })
+    );
+
+    const supervisorData: Record<string, { question: string; answer: string; category: string }[]> = {};
+    const counts: Record<string, number> = {};
+    for (const [sheetName, rows] of entries) {
+        const questions: { question: string; answer: string; category: string }[] = [];
+        if (Array.isArray(rows) && rows.length >= 2) {
+            const header = rows[0].map((c) => (c === null || c === undefined ? '' : String(c).trim().toUpperCase()));
+            const qIdx = header.indexOf('QUESTION') >= 0 ? header.indexOf('QUESTION') : 0;
+            const aIdx = header.indexOf('ANSWER') >= 0 ? header.indexOf('ANSWER') : 1;
+            const cIdx = header.indexOf('CATEGORY') >= 0 ? header.indexOf('CATEGORY') : 2;
+            for (let i = 1; i < rows.length; i++) {
+                const row = rows[i];
+                if (!Array.isArray(row)) continue;
+                const q = row[qIdx] === null || row[qIdx] === undefined ? '' : String(row[qIdx]).trim();
+                const a = row[aIdx] === null || row[aIdx] === undefined ? '' : String(row[aIdx]).trim();
+                const c = row[cIdx] === null || row[cIdx] === undefined ? '' : String(row[cIdx]).trim();
+                if (q && a) questions.push({ question: q, answer: a, category: c });
+            }
+        }
+        supervisorData[sheetName] = questions;
+        counts[sheetName] = questions.length;
+    }
+
+    const totalQuestions = Object.values(counts).reduce((sum, n) => sum + n, 0);
+    if (totalQuestions < 1) {
+        throw new Error('No supervisor questions extracted — a sheet tab title may have changed');
+    }
+
+    const nowIso = new Date().toISOString();
+    const batch = buildDatasetWriteBatch(db, 'supervisor.json', JSON.stringify(supervisorData), nowIso);
+    await db.batch(batch);
+
+    console.log(JSON.stringify({
+        message: 'supervisor sync complete',
+        durationMs: Date.now() - startedAt,
+        totalQuestions,
+        counts,
+    }));
+    return { lastUpdated: nowIso, totalQuestions, counts };
+}
+
 function getBearerToken(request: Request): string | null {
     const auth = request.headers.get('Authorization');
     if (!auth) return null;
@@ -1160,6 +1215,36 @@ async function handleApiRequest(
                 'Cache-Control': 'no-store',
             },
         });
+    }
+
+    // ── POST /sync/supervisor ──
+    if (subpath === '/sync/supervisor' && method === 'POST') {
+        const maintenance = await getAppState<boolean>(db, 'maintenance', false);
+        if (maintenance) {
+            return jsonResponse({ error: 'Sync is disabled during maintenance.', maintenance: true }, 503);
+        }
+
+        const now = Date.now();
+        const SUPERVISOR_SYNC_COOLDOWN_MS = 15 * 1000;
+        const lastTs = await getAppState<number>(db, 'supervisor_sync_last_ts', 0);
+        if (!isAdmin && now - lastTs < SUPERVISOR_SYNC_COOLDOWN_MS) {
+            const remaining = Math.ceil((SUPERVISOR_SYNC_COOLDOWN_MS - (now - lastTs)) / 1000);
+            return jsonResponse({ error: `Supervisor sync cooldown active. Wait ${remaining}s.`, remaining }, 429);
+        }
+
+        await setAppState(db, 'supervisor_sync_last_ts', now);
+        try {
+            const result = await syncSupervisorFromGoogleSheets(db);
+            return jsonResponse({
+                success: true,
+                ...result,
+                message: 'Supervisor questions synced.',
+            });
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(JSON.stringify({ message: 'supervisor sync failed', error: message }));
+            return jsonResponse({ error: `Supervisor sync failed: ${message}` }, 502);
+        }
     }
 
     // ── POST /sync ──
@@ -1571,6 +1656,7 @@ async function handleApiRequest(
             templates_url: '',
             cars_url: '',
             manager_url: '',
+            supervisor_url: '',
             last_updated: 'Never',
         });
         return jsonResponse({ config: cfg });
@@ -1632,12 +1718,24 @@ export default {
         // The cron trigger fires hourly; run the native Sheets sync every
         // 6 hours (00/06/12/18 UTC), replacing the old GitHub Actions
         // schedule. The manual Sync DB button uses the same code path.
-        if (new Date().getUTCHours() % 6 === 0) {
+        const hour = new Date().getUTCHours();
+        if (hour % 6 === 0) {
             jobs.push(
                 syncDatasetsFromGoogleSheets(env.DB).catch((err) => {
                     console.error(
                         JSON.stringify({
                             message: 'scheduled sync failed',
+                            error: err instanceof Error ? err.message : String(err),
+                        })
+                    );
+                })
+            );
+        } else if (hour % 6 === 1) {
+            jobs.push(
+                syncSupervisorFromGoogleSheets(env.DB).catch((err) => {
+                    console.error(
+                        JSON.stringify({
+                            message: 'scheduled supervisor sync failed',
                             error: err instanceof Error ? err.message : String(err),
                         })
                     );

@@ -21,7 +21,7 @@
   "type": "commonjs",
   "main": "darken.js",
   "scripts": {
-    "test": "node --test car_names.test.js clothing_data.test.js browser_polling.test.js",
+    "test": "node --test car_names.test.js clothing_data.test.js browser_polling.test.js supervisor.test.js",
     "sync": "node fetch_data.js",
     "parse": "node parse_items.js",
     "dev": "concurrently \"npm run dev:web\" \"npm run dev:auth\"",

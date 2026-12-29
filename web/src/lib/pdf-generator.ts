@@ -61,7 +61,8 @@ export async function generateInvoicePdf(data: DocumentData): Promise<Uint8Array
 
     // Logo embedding via static public asset
     try {
-        const logoRes = await fetch('/logo.png');
+        const logoUrl = `${process.env.NEXT_PUBLIC_BASE_PATH || ''}/logo.png`;
+        const logoRes = await fetch(logoUrl);
         if (logoRes.ok) {
             const logoBytes = new Uint8Array(await logoRes.arrayBuffer());
             const logoImage = await doc.embedPng(logoBytes);

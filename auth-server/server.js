@@ -313,6 +313,7 @@ async function runSync() {
     const templates_url = formatUrl(conf.templates_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/1jtNsrDClzDFAEWkTi2xgzuCHKOWy5Rw0tt0XS1gy6PY/export?format=xlsx";
     const cars_url = formatUrl(conf.cars_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/16EmEoyqlrmxRuPMSwWkxw80oEifwjjpe5AOqYhb70Yc/export?format=xlsx";
     const manager_url = formatUrl(conf.manager_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/18-GQo3-KdcVHGJwlwa0TrmwkxLPmDDTHxDz4HR8FUAc/export?format=xlsx";
+    const supervisor_url = formatUrl(conf.supervisor_url, 'xlsx') || "https://docs.google.com/spreadsheets/d/1nQDPv9U6jxYLVPSh0TH7esJkKLlg88IgoJjvbPFe2So/export?format=xlsx";
 
     const tempDir = path.join(DATA_DIR, '_temp');
     if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
@@ -323,7 +324,8 @@ async function runSync() {
         }),
         downloadFile(templates_url, path.join(tempDir, '_templates.xlsx')),
         downloadFile(cars_url, path.join(tempDir, '_cars.xlsx')),
-        downloadFile(manager_url, path.join(tempDir, '_manager.xlsx'))
+        downloadFile(manager_url, path.join(tempDir, '_manager.xlsx')),
+        downloadFile(supervisor_url, path.join(tempDir, '_supervisor.xlsx'))
     ]);
 
     // Parse manager xlsx — each sheet tab is a category
@@ -346,6 +348,34 @@ async function runSync() {
         if (services.length > 0) managerResult[sheetName] = services;
     }
     fs.writeFileSync(path.join(DATA_DIR, 'manager.json'), JSON.stringify(managerResult, null, 2));
+
+    // Parse supervisor xlsx — each sheet tab is a difficulty (Easy, Medium, Hard, Very Hard)
+    const supervisorResult = {};
+    let wbSupervisor;
+    try {
+        wbSupervisor = xlsx.readFile(path.join(tempDir, '_supervisor.xlsx'));
+    } catch (e) {
+        throw new Error(`Failed to parse supervisor questions file. Google Docs might have returned an HTML error or login page instead of the file. Original error: ${e.message}`);
+    }
+    for (const sheetName of wbSupervisor.SheetNames) {
+        const rows = xlsx.utils.sheet_to_json(wbSupervisor.Sheets[sheetName], { header: 1, raw: false });
+        if (!Array.isArray(rows) || rows.length < 2) continue;
+        const header = (rows[0] || []).map(c => String(c ?? '').trim().toUpperCase());
+        const qIdx = header.indexOf('QUESTION') >= 0 ? header.indexOf('QUESTION') : 0;
+        const aIdx = header.indexOf('ANSWER') >= 0 ? header.indexOf('ANSWER') : 1;
+        const cIdx = header.indexOf('CATEGORY') >= 0 ? header.indexOf('CATEGORY') : 2;
+        const questions = [];
+        for (let i = 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (!Array.isArray(row)) continue;
+            const q = String(row[qIdx] ?? '').trim();
+            const a = String(row[aIdx] ?? '').trim();
+            const c = String(row[cIdx] ?? '').trim();
+            if (q && a) questions.push({ question: q, answer: a, category: c });
+        }
+        supervisorResult[sheetName] = questions;
+    }
+    fs.writeFileSync(path.join(DATA_DIR, 'supervisor.json'), JSON.stringify(supervisorResult, null, 2));
 
     const templatesData = {};
     let wbTemplates;
@@ -1007,7 +1037,7 @@ async function handleRequest(req, res) {
 // ─── Boot ───
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 // Use the bundled data on a fresh checkout without requiring a remote sync.
-for (const filename of ['config.json', 'parsed_items.json', 'templates.json', 'policy.json', 'items.json', 'manager.json']) {
+for (const filename of ['config.json', 'parsed_items.json', 'templates.json', 'policy.json', 'items.json', 'manager.json', 'supervisor.json']) {
     const destination = path.join(DATA_DIR, filename);
     const source = path.join(__dirname, '..', filename);
     if (!fs.existsSync(destination) && fs.existsSync(source)) {
